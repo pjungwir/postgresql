@@ -309,15 +309,16 @@ step s1upd2025:
  <waiting ...>
 step s2c: COMMIT;
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2027-01-01)| 5.00
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2027-01-01)| 5.00
 [1,2)|[2027-01-01,2028-01-01)|10.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
-(3 rows)
+(5 rows)
 
 
 starting permutation: s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s1upd2025 s1c s1q
@@ -385,15 +386,16 @@ step s1upd2025:
  <waiting ...>
 step s2c: COMMIT;
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2025-03-01)| 5.00
-[1,2)|[2025-03-01,2025-04-01)|10.00
-[1,2)|[2025-04-01,2030-01-01)| 5.00
-(3 rows)
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2025-03-01)| 8.00
+[1,2)|[2025-03-01,2025-04-01)| 8.00
+[1,2)|[2025-04-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2030-01-01)| 5.00
+(5 rows)
 
 
 starting permutation: s1rc s2rc s2lock202503 s2upd202503 s1lock2025 s2c s1upd2025 s1c s1q
@@ -462,15 +464,16 @@ step s1upd2025:
  <waiting ...>
 step s2c: COMMIT;
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2025-06-01)| 5.00
-[1,2)|[2025-06-01,2026-06-01)|10.00
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2025-06-01)| 8.00
+[1,2)|[2025-06-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2026-06-01)|10.00
 [1,2)|[2026-06-01,2030-01-01)| 5.00
-(3 rows)
+(5 rows)
 
 
 starting permutation: s1rc s2rc s2lock20252026 s2upd20252026 s1lock2025 s2c s1upd2025 s1c s1q
@@ -4210,17 +4213,18 @@ step s1upd2025:
  <waiting ...>
 step s2c2: COMMIT;
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2025-06-01)| 5.00
-[1,2)|[2025-06-01,2026-06-01)|10.00
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2025-06-01)| 8.00
+[1,2)|[2025-06-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2026-06-01)|10.00
 [1,2)|[2026-06-01,2027-01-01)| 5.00
 [1,2)|[2027-01-01,2028-01-01)|10.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
-(5 rows)
+(7 rows)
 
 
 starting permutation: s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s2rc2 s2lock2021 s2upd2021 s1upd2025 s2c2 s1c s1q
@@ -4278,17 +4282,18 @@ step s1upd2025:
  <waiting ...>
 step s2c2: COMMIT;
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
 [1,2)|[2020-01-01,2021-01-01)| 5.00
 [1,2)|[2021-01-01,2022-01-01)|20.00
-[1,2)|[2022-01-01,2027-01-01)| 5.00
+[1,2)|[2022-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2027-01-01)| 5.00
 [1,2)|[2027-01-01,2028-01-01)|10.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
-(5 rows)
+(7 rows)
 
 
 starting permutation: s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s2rc2 s2lock2021 s2upd2021 s2c2 s1upd2025 s1c s1q
@@ -4420,15 +4425,21 @@ step s2updgap:
  <waiting ...>
 step s3c: COMMIT;
 step s2updgap: <... completed>
-ERROR:  could not serialize access due to concurrent update
+id   |valid_at|price
+-----+--------+-----
+[1,2)|[4,5)   |    2
+(1 row)
+
 step s2c: COMMIT;
 step s1qgap: SELECT * FROM fpo_lockall_delete_gap ORDER BY id, valid_at;
 id   |valid_at|price
 -----+--------+-----
 [1,2)|[1,2)   |    0
 [1,2)|[2,3)   |    3
-[1,2)|[3,10)  |    0
-(3 rows)
+[1,2)|[3,4)   |    0
+[1,2)|[4,5)   |    2
+[1,2)|[5,10)  |    0
+(5 rows)
 
 
 starting permutation: s1rc s2rc s3rc s1lockgap s1delgap s2lockgap s3lockgap s1c s3updgap s2updgap s3c s2c s1qgap
@@ -4492,15 +4503,21 @@ step s2updgap:
  <waiting ...>
 step s3c: COMMIT;
 step s2updgap: <... completed>
-ERROR:  could not serialize access due to concurrent update
+id   |valid_at|price
+-----+--------+-----
+[1,2)|[4,5)   |    2
+(1 row)
+
 step s2c: COMMIT;
 step s1qgap: SELECT * FROM fpo_lockall_delete_gap ORDER BY id, valid_at;
 id   |valid_at|price
 -----+--------+-----
 [1,2)|[1,2)   |    0
 [1,2)|[2,3)   |    3
-[1,2)|[3,10)  |    0
-(3 rows)
+[1,2)|[3,4)   |    0
+[1,2)|[4,5)   |    2
+[1,2)|[5,10)  |    0
+(5 rows)
 
 
 starting permutation: s1trig s1rc s2rc s2upd2027 s1upd2025 s2c s1c s1q
@@ -4707,9 +4724,112 @@ step s1upd2025:
 step s2c: COMMIT;
 s1: DEBUG:  FOR PORTION OF history moved to the row with valid_at [2020-01-01,2027-01-01)
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2027-01-01)| 5.00
+[1,2)|[2027-01-01,2028-01-01)|10.00
+[1,2)|[2028-01-01,2030-01-01)| 5.00
+(5 rows)
+
+
+starting permutation: s1rc s2rc s2upd202503 s1upd2025ret s2c s1c s1q
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd202503: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-03-01' TO '2025-04-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+
+step s1upd2025ret: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)'
+  RETURNING valid_at, price;
+ <waiting ...>
+step s2c: COMMIT;
+step s1upd2025ret: <... completed>
+valid_at               |price
+-----------------------+-----
+[2025-03-01,2025-04-01)| 8.00
+[2025-01-01,2025-03-01)| 8.00
+[2025-04-01,2026-01-01)| 8.00
+(3 rows)
+
+step s1c: COMMIT;
+step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2025-03-01)| 8.00
+[1,2)|[2025-03-01,2025-04-01)| 8.00
+[1,2)|[2025-04-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2030-01-01)| 5.00
+(5 rows)
+
+
+starting permutation: s1rc s2rc s2upd202503 s1upd2025count s2c s1c s1q
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd202503: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-03-01' TO '2025-04-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+
+step s1upd2025count: 
+  DO $$
+  DECLARE n int;
+  BEGIN
+	UPDATE products
+	FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+	SET price = 8.00
+	WHERE id = '[1,2)';
+	GET DIAGNOSTICS n = ROW_COUNT;
+	RAISE NOTICE 'updated % rows', n;
+  END
+  $$;
+ <waiting ...>
+step s2c: COMMIT;
+s1: NOTICE:  updated 3 rows
+step s1upd2025count: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2025-03-01)| 8.00
+[1,2)|[2025-03-01,2025-04-01)| 8.00
+[1,2)|[2025-04-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2030-01-01)| 5.00
+(5 rows)
+
+
+starting permutation: s1rc s2rc s2upd2027nopk s1upd2025nopk s2c s1c s1qnopk
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd2027nopk: 
+  UPDATE products_nopk
+  FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+
+step s1upd2025nopk: 
+  UPDATE products_nopk
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+ <waiting ...>
+step s2c: COMMIT;
+step s1upd2025nopk: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s1c: COMMIT;
+step s1qnopk: SELECT * FROM products_nopk ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
 [1,2)|[2020-01-01,2027-01-01)| 5.00

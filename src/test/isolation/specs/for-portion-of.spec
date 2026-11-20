@@ -8,22 +8,28 @@
 # but a FOR PORTION OF update or delete narrows the row's application time and
 # re-inserts the rest of its history as new rows.  Those leftovers are not
 # chained off the row we found and are not visible to our snapshot, so the
-# portion of history we were asked to change may no longer be reachable.
-# Rather than silently skip it, we raise a serialization failure; see
-# ExecForPortionOfCheckSplit().  The client can retry.
+# portion of history we were asked to change may no longer be reachable from
+# it.
 #
-# The check is precise: it fires only when part of the range the row used to
-# have, and no longer has, overlaps the portion we target.  A concurrent
-# update that leaves the application time alone, or one whose target contains
-# ours, does not raise anything.  Both cases are tested below.
+# An UPDATE follows that history instead: it finds the rows that now hold it
+# through the table's temporal primary key and updates them too, as though
+# they were concurrent successors of the row it found (see
+# ExecForPortionOfFollow()).  A table without such a key can't do that, so
+# there we raise a serialization failure, and the client can retry.  DELETE
+# still raises in every case.
+#
+# Either way, we act only when part of the range the row used to have, and no
+# longer has, overlaps the portion we target.  A concurrent update that leaves
+# the application time alone, or one whose target contains ours, needs
+# nothing more.  Both cases are tested below.
 #
 # A concurrently deleted row is reported the same way, because a partial
 # FOR PORTION OF delete removes the row and re-inserts the history it did not
 # target, and we cannot tell that apart from a plain delete.
 #
-# Locking the rows first with SELECT FOR UPDATE is not a dependable
-# alternative to retrying, even though many of the permutations here do it,
-# and the last few permutations in this file show two ways it fails.  Locking
+# Locking the rows first with SELECT FOR UPDATE is not a dependable way to
+# avoid all this, even though many of the permutations here do it, and the
+# permutations near the end of this file show two ways it fails.  Locking
 # the targeted portion can come away with a lock on a row that a concurrent
 # transaction has already narrowed out of that portion.  Locking the whole key
 # instead does not help either: after a DELETE FOR PORTION OF there is no
@@ -71,6 +77,13 @@ setup
 	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
   INSERT INTO fpo_lockall_delete_gap VALUES ('[1,2)', '[0,10)', 0);
 
+  CREATE TABLE products_nopk (
+	id int4range NOT NULL,
+	valid_at daterange NOT NULL,
+	price decimal NOT NULL);
+  INSERT INTO products_nopk VALUES
+	('[1,2)', '[2020-01-01,2030-01-01)', 5.00);
+
   CREATE FUNCTION fpo_noop_trig() RETURNS trigger LANGUAGE plpgsql AS $$
   BEGIN
 	IF TG_OP = 'DELETE' THEN
@@ -83,7 +96,7 @@ setup
 
 teardown
 {
-  DROP TABLE products, fpo_lockall_delete_gap;
+  DROP TABLE products, fpo_lockall_delete_gap, products_nopk;
   DROP FUNCTION fpo_noop_trig();
 }
 
@@ -108,7 +121,34 @@ step s1del2025 {
   FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
   WHERE id = '[1,2)';
 }
+step s1upd2025ret {
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)'
+  RETURNING valid_at, price;
+}
+step s1upd2025count {
+  DO $$
+  DECLARE n int;
+  BEGIN
+	UPDATE products
+	FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+	SET price = 8.00
+	WHERE id = '[1,2)';
+	GET DIAGNOSTICS n = ROW_COUNT;
+	RAISE NOTICE 'updated % rows', n;
+  END
+  $$;
+}
+step s1upd2025nopk {
+  UPDATE products_nopk
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+}
 step s1q	{ SELECT * FROM products ORDER BY id, valid_at; }
+step s1qnopk	{ SELECT * FROM products_nopk ORDER BY id, valid_at; }
 step s1c	{ COMMIT; }
 step s1debug	{ SET LOCAL client_min_messages = debug1; }
 step s1lockgap {
@@ -197,6 +237,12 @@ step s2upd20242027 {
   SET price = 10.00
   WHERE id = '[1,2)';
 }
+step s2upd2027nopk {
+  UPDATE products_nopk
+  FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+}
 step s2updprice {
   UPDATE products
   SET price = 10.00
@@ -253,34 +299,27 @@ permutation s1rc s2rc s1lock2025 s1upd2025 s1c s2lock202503 s2upd202503 s2c s1q
 # s2 loads the updated row and sees its leftovers
 permutation s1rc s2rc s1lock2025 s1upd2025 s1c s2lock20252026 s2upd20252026 s2c s1q
 
-# Problem:
-# s1 (without locking) overlooks the leftovers from s2
-# and EvalPlanQual no longer matches the row to be updated either.
+# s1 (without locking) finds the row s2 narrowed, which EvalPlanQual no longer
+# matches, and follows its history into s2's leftover.
 permutation s1rc s2rc s2upd2027 s1upd2025 s2c s1c s1q
 
-# Workaround:
 # s1 updates the leftovers from s2
-# Locking is required or s1 won't see the leftovers.
+# s1's lock lets its UPDATE take a snapshot that sees them.
 permutation s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s1upd2025 s1c s1q
 
-# Problem:
-# s1 (without locking) overlooks the leftovers from s2
-# but EvalPlanQual still matches the row to be updated.
+# s1 (without locking) updates the row s2 narrowed, which EvalPlanQual still
+# matches, and follows the rest of its history into both of s2's leftovers.
 permutation s1rc s2rc s2upd202503 s1upd2025 s2c s1c s1q
 
-# Workaround:
 # s1 overwrites the row from s2 and sees its leftovers
 permutation s1rc s2rc s2lock202503 s2upd202503 s1lock2025 s2c s1upd2025 s1c s1q
 
-# Problem:
-# s1 (without locking) overlooks the leftovers from s2
-# but EvalPlanQual still matches the row to be updated,
-# and s1's leftovers don't conflict with s2's.
+# s1 (without locking) updates the row s2 narrowed, which EvalPlanQual still
+# matches, and follows the rest of its history into s2's earlier leftover.
 permutation s1rc s2rc s2upd20252026 s1upd2025 s2c s1c s1q
 
-# Workaround:
 # s1 overwrites the row from s2 and sees its leftovers
-# Locking is required or s1 won't see the leftovers.
+# s1's lock lets its UPDATE take a snapshot that sees them.
 permutation s1rc s2rc s2lock20252026 s2upd20252026 s1lock2025 s2c s1upd2025 s1c s1q
 
 # Not a problem:
@@ -706,18 +745,20 @@ permutation s1ser s2ser s2upd20252026 s2c s1upd2025 s1c s1q
 
 # Every writer here locks the portion it is about to change, in the same
 # transaction as the change, so the protocol is being followed by everyone.
-# It still fails.  s1's lock waits for s2, and by the time EvalPlanQual
-# re-checks, s2 has narrowed the row out of the portion s1 asked for: the lock
-# lands on that narrowed row and s1 gets nothing back.  The history s1 wants
-# has moved into a leftover, which s1 never locked and no ctid chain leads to.
-# So s2's next transaction locks that leftover without conflicting with s1,
-# and the two run concurrently after all.  Reported by Andres Freund.
+# It still doesn't serialize them.  s1's lock waits for s2, and by the time
+# EvalPlanQual re-checks, s2 has narrowed the row out of the portion s1 asked
+# for: the lock lands on that narrowed row and s1 gets nothing back.  The
+# history s1 wants has moved into a leftover, which s1 never locked and no
+# ctid chain leads to.  So s2's next transaction locks that leftover without
+# conflicting with s1, and the two run concurrently after all.  Reported by
+# Andres Freund.  s1's UPDATE follows s2's second change into its leftover, so
+# nothing is lost.
 permutation s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s2rc2 s2lock20252026 s2upd20252026 s1upd2025 s2c2 s1c s1q
 
 # Andres Freund's original form of the same failure: s2's second transaction
 # changes a disjoint portion (2021), so s1's lock and EvalPlanQual find the row
-# s2 narrowed and nothing else.  Without the check, s1's update of 2025 is
-# silently lost.
+# s2 narrowed and nothing else.  Unless s1 follows the history into s2's
+# leftover, its update of 2025 is silently lost.
 permutation s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s2rc2 s2lock2021 s2upd2021 s1upd2025 s2c2 s1c s1q
 
 # The same with s2's second transaction committing before s1 updates: then s1's
@@ -738,8 +779,8 @@ permutation s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s2rc2 s2lock2021 s2upd
 # therefore lock the whole key and update [2,3).  s2's subsequent UPDATE sees
 # [1,10), but waits for s3 and follows its update chain only to [2,3).  That
 # tuple fails s2's overlap qual, and s3's [3,10) leftover is invisible to s2's
-# UPDATE snapshot, so without the check s2 would change no rows and leave
-# [4,5) at price 0.  Reported by Andres Freund.
+# UPDATE snapshot, so unless s2 follows the history into that leftover it
+# changes no rows and leaves [4,5) at price 0.  Reported by Andres Freund.
 permutation s1rc s2rc s3rc s1lockgap s1delgap s2lockgap s1c s3lockgap s3updgap s2updgap s3c s2c s1qgap
 permutation s1rc s2rc s3rc s1lockgap s1delgap s2lockgap s3lockgap s1c s3updgap s2updgap s3c s2c s1qgap
 
@@ -767,6 +808,19 @@ permutation s1trig s1trigoff s1rc s2rc s2upd2027 s1upd2025 s2c s1c s1q
 # ########################################
 
 # s2 splits the row s1 is about to update, moving 2025 into the leftover
-# [2020,2027).  Before s1 raises the error, it finds that leftover through the
-# temporal primary key and reports it at DEBUG1.
+# [2020,2027).  s1 finds that leftover through the temporal primary key, and
+# reports it at DEBUG1 before updating it.
 permutation s1rc s1debug s2rc s2upd2027 s1upd2025 s2c s1c s1q
+
+# ########################################
+# Following the history: what the statement reports
+# ########################################
+
+# The rows s1 follows into are ordinary target rows: RETURNING gives one row
+# for each, after the row s1 found, and they count towards the row count.
+permutation s1rc s2rc s2upd202503 s1upd2025ret s2c s1c s1q
+permutation s1rc s2rc s2upd202503 s1upd2025count s2c s1c s1q
+
+# Without a temporal primary key on the FOR PORTION OF column there is no
+# dependable way to find the leftovers, so s1 still raises.
+permutation s1rc s2rc s2upd2027nopk s1upd2025nopk s2c s1c s1qnopk

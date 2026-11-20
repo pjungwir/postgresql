@@ -1471,9 +1471,10 @@ ExecForPortionOfOldRange(ResultRelInfo *resultRelInfo, ItemPointer tupleid)
  *		of the history that stayed in this row and silently leave the rest
  *		alone -- a lost update.
  *
- *		We cannot go and find those rows: they are not reachable from the
- *		row we hold, and re-scanning for them under a new snapshot would be
- *		a different feature.  So we detect the case and report a
+ *		When the table has a temporal primary key on the range column, an
+ *		UPDATE finds those rows through it and follows them instead (see
+ *		ExecForPortionOfQueueHolders()).  Otherwise they are not reachable
+ *		from the row we hold, so we detect the case and report a
  *		serialization failure, which is what the higher isolation levels
  *		would have done, and which the client can retry.  MERGE does the
  *		same thing when a concurrent update moves a row to another
@@ -1798,34 +1799,24 @@ retry:
 }
 
 /* ----------------------------------------------------------------
- *		ExecForPortionOfReportHolders
+ *		ExecForPortionOfLogHolders
  *
- *		At DEBUG1, list the rows ExecForPortionOfFindHolders() finds for
- *		history a concurrent update moved out of our row.  Nothing acts on
- *		them yet; this lets the search be tested on its own.
+ *		At DEBUG1, list the rows ExecForPortionOfFindHolders() found, by
+ *		their range, so tests can see the search on its own.
  * ----------------------------------------------------------------
  */
 static void
-ExecForPortionOfReportHolders(EState *estate,
-							  ResultRelInfo *resultRelInfo,
-							  Datum oldRange,
-							  TupleTableSlot *newSlot)
+ExecForPortionOfLogHolders(ResultRelInfo *resultRelInfo, List *holders)
 {
 	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
 	Relation	rel = resultRelInfo->ri_RelationDesc;
 	Form_pg_attribute att;
 	Oid			typoutput;
 	bool		typisvarlena;
-	List	   *lost;
-	List	   *holders;
 	TupleTableSlot *slot;
 
-	if (!OidIsValid(fpoState->fp_pkIndex) || !message_level_is_interesting(DEBUG1))
+	if (holders == NIL || !message_level_is_interesting(DEBUG1))
 		return;
-
-	lost = ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot);
-	holders = ExecForPortionOfFindHolders(estate, resultRelInfo,
-										  fpoState->fp_existing, lost);
 
 	att = TupleDescAttr(RelationGetDescr(rel), fpoState->fp_rangeAttno - 1);
 	getTypeOutputInfo(att->atttypid, &typoutput, &typisvarlena);
@@ -1844,6 +1835,93 @@ ExecForPortionOfReportHolders(EState *estate,
 	}
 
 	ExecDropSingleTupleTableSlot(slot);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecForPortionOfReportHolders
+ *
+ *		At DEBUG1, look for and list the rows holding history a concurrent
+ *		update moved out of our row, for a statement that does not follow
+ *		them yet.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecForPortionOfReportHolders(EState *estate,
+							  ResultRelInfo *resultRelInfo,
+							  Datum oldRange,
+							  TupleTableSlot *newSlot)
+{
+	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
+	List	   *lost;
+	List	   *holders;
+
+	if (!OidIsValid(fpoState->fp_pkIndex) || !message_level_is_interesting(DEBUG1))
+		return;
+
+	lost = ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot);
+	holders = ExecForPortionOfFindHolders(estate, resultRelInfo,
+										  fpoState->fp_existing, lost);
+	ExecForPortionOfLogHolders(resultRelInfo, holders);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecForPortionOfQueueHolders
+ *
+ *		Arrange to follow history a concurrent update moved out of the row
+ *		we are changing.
+ *
+ *		oldRange is the range the row had when we chose it (still in
+ *		fp_existing), and newSlot holds its latest version.  If part of our
+ *		target has gone, we find the rows that now hold it and queue them
+ *		on the ModifyTable node, which hands each one to
+ *		ExecForPortionOfFollow() once the current row is finished.  Doing
+ *		them later, rather than here, keeps the EvalPlanQual state for one
+ *		row at a time, and gives each one its own RETURNING row.
+ *
+ *		Without a temporal primary key on the range column we have no
+ *		dependable way to find those rows, so we raise a serialization
+ *		failure instead, as ExecForPortionOfCheckSplit() explains.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecForPortionOfQueueHolders(ModifyTableContext *context,
+							 ResultRelInfo *resultRelInfo,
+							 Datum oldRange,
+							 TupleTableSlot *newSlot)
+{
+	ModifyTableState *mtstate = context->mtstate;
+	EState	   *estate = context->estate;
+	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
+	MemoryContext oldcxt;
+	List	   *lost;
+	List	   *holders;
+
+	if (!OidIsValid(fpoState->fp_pkIndex))
+	{
+		ExecForPortionOfCheckSplit(resultRelInfo, oldRange, newSlot);
+		return;
+	}
+
+	/* The queue must outlast the per-tuple context. */
+	oldcxt = MemoryContextSwitchTo(estate->es_query_cxt);
+
+	lost = ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot);
+	holders = ExecForPortionOfFindHolders(estate, resultRelInfo,
+										  fpoState->fp_existing, lost);
+	ExecForPortionOfLogHolders(resultRelInfo, holders);
+
+	if (holders != NIL)
+	{
+		Assert(mtstate->mt_forPortionOfHolders == NIL ||
+			   mtstate->mt_forPortionOfHolderRel == resultRelInfo);
+		mtstate->mt_forPortionOfHolders =
+			list_concat(mtstate->mt_forPortionOfHolders, holders);
+		mtstate->mt_forPortionOfHolderRel = resultRelInfo;
+		mtstate->mt_forPortionOfPlanSlot = context->planSlot;
+	}
+
+	list_free_deep(lost);
+	MemoryContextSwitchTo(oldcxt);
 }
 
 /* ----------------------------------------------------------------
@@ -1944,8 +2022,8 @@ ExecForPortionOfLeftovers(ModifyTableContext *context,
 	 *
 	 * That alone would not stop us from overlooking a concurrent update or
 	 * delete's leftovers, but if a concurrent change moved part of our target
-	 * out of this row, ExecForPortionOfCheckSplit() has already raised a
-	 * serialization failure.
+	 * out of this row, we have already either queued the rows that now hold
+	 * it (ExecForPortionOfQueueHolders()) or raised a serialization failure.
 	 */
 	if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc, tupleid, SnapshotAny, oldtupleSlot))
 		elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
@@ -3447,15 +3525,10 @@ redo_act:
 							Assert(context->tmfd.traversed);
 
 							if (forPortionOf)
-							{
-								ExecForPortionOfReportHolders(estate,
-															  resultRelInfo,
-															  oldRange,
-															  inputslot);
-								ExecForPortionOfCheckSplit(resultRelInfo,
-														   oldRange,
-														   inputslot);
-							}
+								ExecForPortionOfQueueHolders(context,
+															 resultRelInfo,
+															 oldRange,
+															 inputslot);
 
 							epqslot = EvalPlanQual(context->epqstate,
 												   resultRelationDesc,
@@ -3555,6 +3628,58 @@ redo_act:
 									oldSlot, slot, context->planSlot);
 
 	return NULL;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecForPortionOfFollow
+ *
+ *		Update a row queued by ExecForPortionOfQueueHolders().
+ *
+ *		The row holds history that a concurrent FOR PORTION OF change moved
+ *		out of a row this statement chose, so we treat it as a concurrent
+ *		successor of that row: we re-evaluate the plan for it with
+ *		EvalPlanQual(), which reuses the original subplan row's other
+ *		relations, and update it through ExecUpdate() if it still
+ *		qualifies.  If it has itself been split since we found it,
+ *		ExecUpdate() queues its successors in turn.
+ *
+ *		Returns a RETURNING slot, or NULL.
+ * ----------------------------------------------------------------
+ */
+static TupleTableSlot *
+ExecForPortionOfFollow(ModifyTableContext *context,
+					   ResultRelInfo *resultRelInfo,
+					   ItemPointer holder,
+					   bool canSetTag)
+{
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	ItemPointerData tupleid = *holder;
+	TupleTableSlot *inputslot;
+	TupleTableSlot *epqslot;
+	TupleTableSlot *oldSlot;
+	TupleTableSlot *slot;
+
+	EvalPlanQualBegin(context->epqstate);
+	inputslot = EvalPlanQualSlot(context->epqstate, rel,
+								 resultRelInfo->ri_RangeTableIndex);
+	if (!table_tuple_fetch_row_version(rel, &tupleid, SnapshotAny, inputslot))
+		elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
+
+	epqslot = EvalPlanQual(context->epqstate, rel,
+						   resultRelInfo->ri_RangeTableIndex, inputslot);
+	if (TupIsNull(epqslot))
+		return NULL;
+
+	if (unlikely(!resultRelInfo->ri_projectNewInfoValid))
+		ExecInitUpdateProjection(context->mtstate, resultRelInfo);
+
+	oldSlot = resultRelInfo->ri_oldTupleSlot;
+	if (!table_tuple_fetch_row_version(rel, &tupleid, SnapshotAny, oldSlot))
+		elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
+	slot = ExecGetUpdateNewTuple(resultRelInfo, epqslot, oldSlot);
+
+	return ExecUpdate(context, resultRelInfo, &tupleid, NULL, oldSlot, slot,
+					  canSetTag);
 }
 
 /*
@@ -5328,6 +5453,31 @@ ExecModifyTable(PlanState *pstate)
 				return slot;
 
 			continue;			/* continue with the next tuple */
+		}
+
+		/*
+		 * Before moving on, change any rows that hold history a concurrent
+		 * FOR PORTION OF change moved out of a row we have just changed.
+		 */
+		if (node->mt_forPortionOfHolders != NIL)
+		{
+			ItemPointer holder = linitial(node->mt_forPortionOfHolders);
+
+			node->mt_forPortionOfHolders =
+				list_delete_first(node->mt_forPortionOfHolders);
+			context.planSlot = node->mt_forPortionOfPlanSlot;
+			context.cpDeletedSlot = NULL;
+
+			Assert(operation == CMD_UPDATE);
+			slot = ExecForPortionOfFollow(&context,
+										  node->mt_forPortionOfHolderRel,
+										  holder, node->canSetTag);
+			pfree(holder);
+
+			if (slot)
+				return slot;
+
+			continue;
 		}
 
 		/* Fetch the next row from subplan */

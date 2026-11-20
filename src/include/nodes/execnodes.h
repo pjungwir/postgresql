@@ -1497,6 +1497,16 @@ typedef struct ModifyTableState
 	 */
 	bool		mt_forPortionOfLeftover;
 
+	/*
+	 * Rows a FOR PORTION OF statement must still change because a concurrent
+	 * FOR PORTION OF change moved part of its target into them, with the
+	 * result relation they belong to and the subplan row that led to them.
+	 * See ExecForPortionOfFollow().
+	 */
+	List	   *mt_forPortionOfHolders;
+	ResultRelInfo *mt_forPortionOfHolderRel;
+	TupleTableSlot *mt_forPortionOfPlanSlot;
+
 	/* Flags showing which subcommands are present INS/UPD/DEL/DO NOTHING */
 	int			mt_merge_subcommands;
 
