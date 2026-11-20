@@ -424,9 +424,14 @@ DELETE FROM products
   </para>
 
   <para>
-   In <literal>READ COMMITTED</literal> mode, a temporal update or delete can
-   fail with a serialization failure when it touches a row that another
-   transaction has concurrently changed.  The transaction can be retried.
+   In <literal>READ COMMITTED</literal> mode, another transaction can move
+   part of the targeted history into new rows while a temporal update or
+   delete is running.  If the table's primary key has a
+   <literal>WITHOUT OVERLAPS</literal> column and it is the
+   <literal>FOR PORTION OF</literal> column, the update or delete follows that
+   history into the rows that now hold it.  Otherwise it fails with a
+   serialization failure, and the transaction can be retried.  See
+   <xref linkend="xact-read-committed"/>.
   </para>
  </sect1>
 

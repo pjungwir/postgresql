@@ -94,6 +94,13 @@ UPDATE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
   </para>
 
   <para>
+   If another transaction concurrently moves part of the targeted history
+   into new rows, the update may follow it there, or fail with a
+   serialization failure; see
+   <xref linkend="xact-read-committed"/>.
+  </para>
+
+  <para>
    You must have the <literal>UPDATE</literal> privilege on the table,
    or at least on the column(s) that are listed to be updated.
    You must also have the <literal>SELECT</literal>

@@ -92,6 +92,13 @@ DELETE FROM [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ *
   </para>
 
   <para>
+   If another transaction concurrently moves part of the targeted history
+   into new rows, the delete may follow it there, or fail with a
+   serialization failure; see
+   <xref linkend="xact-read-committed"/>.
+  </para>
+
+  <para>
    You must have the <literal>DELETE</literal> privilege on the table
    to delete from it, as well as the <literal>SELECT</literal>
    privilege for any table in the <literal>USING</literal> clause or
