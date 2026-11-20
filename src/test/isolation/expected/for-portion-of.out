@@ -1,4 +1,4 @@
-Parsed test spec with 3 sessions
+Parsed test spec with 4 sessions
 
 starting permutation: s1rc s2rc s2lock2027 s2upd2027 s2c s1lock2025 s1upd2025 s1c s1q
 step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
@@ -4953,5 +4953,298 @@ id   |valid_at               |price
 -----+-----------------------+-----
 [1,2)|[2020-01-01,2027-01-01)| 5.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
+(2 rows)
+
+
+starting permutation: s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3upd202502 s4unlock s1c s1q
+step s4lock: SELECT pg_advisory_lock(42);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1trigwait: 
+  CREATE TRIGGER products_wait BEFORE UPDATE OR DELETE ON products
+  FOR EACH ROW EXECUTE FUNCTION fpo_wait_trig();
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1wait: SET LOCAL fpo.wait = on;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd202503: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-03-01' TO '2025-04-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+
+step s1upd2025: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+ <waiting ...>
+step s2c: COMMIT;
+step s3upd202502: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-02-01' TO '2025-03-01'
+  SET price = 30.00
+  WHERE id = '[1,2)';
+
+step s4unlock: SELECT pg_advisory_unlock(42);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1upd2025: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2025-02-01)| 8.00
+[1,2)|[2025-02-01,2025-03-01)| 8.00
+[1,2)|[2025-03-01,2025-04-01)| 8.00
+[1,2)|[2025-04-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2030-01-01)| 5.00
+(6 rows)
+
+
+starting permutation: s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4unlock s1c s1q
+step s4lock: SELECT pg_advisory_lock(42);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1trigwait: 
+  CREATE TRIGGER products_wait BEFORE UPDATE OR DELETE ON products
+  FOR EACH ROW EXECUTE FUNCTION fpo_wait_trig();
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1wait: SET LOCAL fpo.wait = on;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd202503: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-03-01' TO '2025-04-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+
+step s1upd2025: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+ <waiting ...>
+step s2c: COMMIT;
+step s3delleft: 
+  DELETE FROM products
+  WHERE id = '[1,2)' AND valid_at = '[2020-01-01,2025-03-01)';
+
+step s4unlock: SELECT pg_advisory_unlock(42);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1upd2025: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2025-03-01,2025-04-01)| 8.00
+[1,2)|[2025-04-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2030-01-01)| 5.00
+(3 rows)
+
+
+starting permutation: s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4insN s4unlock s1c s1q
+step s4lock: SELECT pg_advisory_lock(42);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1trigwait: 
+  CREATE TRIGGER products_wait BEFORE UPDATE OR DELETE ON products
+  FOR EACH ROW EXECUTE FUNCTION fpo_wait_trig();
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1wait: SET LOCAL fpo.wait = on;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd202503: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-03-01' TO '2025-04-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+
+step s1upd2025: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+ <waiting ...>
+step s2c: COMMIT;
+step s3delleft: 
+  DELETE FROM products
+  WHERE id = '[1,2)' AND valid_at = '[2020-01-01,2025-03-01)';
+
+step s4insN: 
+  INSERT INTO products VALUES ('[1,2)', '[2024-01-01,2025-03-01)', 40.00);
+
+step s4unlock: SELECT pg_advisory_unlock(42);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1upd2025: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2024-01-01,2025-01-01)|40.00
+[1,2)|[2025-01-01,2025-03-01)| 8.00
+[1,2)|[2025-03-01,2025-04-01)| 8.00
+[1,2)|[2025-04-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2030-01-01)| 5.00
+(5 rows)
+
+
+starting permutation: s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4rc s4insN s4unlock s4c s1c s1q
+step s4lock: SELECT pg_advisory_lock(42);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1trigwait: 
+  CREATE TRIGGER products_wait BEFORE UPDATE OR DELETE ON products
+  FOR EACH ROW EXECUTE FUNCTION fpo_wait_trig();
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1wait: SET LOCAL fpo.wait = on;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd202503: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-03-01' TO '2025-04-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+
+step s1upd2025: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+ <waiting ...>
+step s2c: COMMIT;
+step s3delleft: 
+  DELETE FROM products
+  WHERE id = '[1,2)' AND valid_at = '[2020-01-01,2025-03-01)';
+
+step s4rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s4insN: 
+  INSERT INTO products VALUES ('[1,2)', '[2024-01-01,2025-03-01)', 40.00);
+
+step s4unlock: SELECT pg_advisory_unlock(42);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s4c: COMMIT;
+step s1upd2025: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2024-01-01,2025-01-01)|40.00
+[1,2)|[2025-01-01,2025-03-01)| 8.00
+[1,2)|[2025-03-01,2025-04-01)| 8.00
+[1,2)|[2025-04-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2030-01-01)| 5.00
+(5 rows)
+
+
+starting permutation: s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4rc s4updL2 s4unlock s4insN s4c s1c s1q
+step s4lock: SELECT pg_advisory_lock(42);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1trigwait: 
+  CREATE TRIGGER products_wait BEFORE UPDATE OR DELETE ON products
+  FOR EACH ROW EXECUTE FUNCTION fpo_wait_trig();
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1wait: SET LOCAL fpo.wait = on;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd202503: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-03-01' TO '2025-04-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+
+step s1upd2025: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+ <waiting ...>
+step s2c: COMMIT;
+step s3delleft: 
+  DELETE FROM products
+  WHERE id = '[1,2)' AND valid_at = '[2020-01-01,2025-03-01)';
+
+step s4rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s4updL2: 
+  UPDATE products
+  SET price = 50.00
+  WHERE id = '[1,2)' AND valid_at = '[2025-04-01,2030-01-01)';
+
+step s4unlock: SELECT pg_advisory_unlock(42);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s4insN: 
+  INSERT INTO products VALUES ('[1,2)', '[2024-01-01,2025-03-01)', 40.00);
+
+step s4c: COMMIT;
+step s1upd2025: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2024-01-01,2025-03-01)|40.00
+[1,2)|[2025-03-01,2025-04-01)| 8.00
+[1,2)|[2025-04-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2030-01-01)|50.00
+(4 rows)
+
+
+starting permutation: s1rc s2rc s2updshrink s1upd2025 s2c s1c s1q
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updshrink: 
+  UPDATE products
+  SET valid_at = '[2020-01-01,2025-06-01)'
+  WHERE id = '[1,2)';
+
+step s1upd2025: 
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+ <waiting ...>
+step s2c: COMMIT;
+step s1upd2025: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM products ORDER BY id, valid_at;
+id   |valid_at               |price
+-----+-----------------------+-----
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2025-06-01)| 8.00
 (2 rows)
 

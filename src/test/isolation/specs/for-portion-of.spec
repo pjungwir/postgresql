@@ -86,6 +86,20 @@ setup
   INSERT INTO products_nopk VALUES
 	('[1,2)', '[2020-01-01,2030-01-01)', 5.00);
 
+  -- Lets a session pause in the middle of a statement: if fpo.wait is on, the
+  -- trigger waits for advisory lock 42, which session s4 holds.
+  CREATE FUNCTION fpo_wait_trig() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN
+	IF current_setting('fpo.wait', true) = 'on' THEN
+	  PERFORM pg_advisory_xact_lock(42);
+	END IF;
+	IF TG_OP = 'DELETE' THEN
+	  RETURN OLD;
+	END IF;
+	RETURN NEW;
+  END;
+  $$;
+
   CREATE FUNCTION fpo_noop_trig() RETURNS trigger LANGUAGE plpgsql AS $$
   BEGIN
 	IF TG_OP = 'DELETE' THEN
@@ -99,7 +113,7 @@ setup
 teardown
 {
   DROP TABLE products, fpo_lockall_delete_gap, products_nopk;
-  DROP FUNCTION fpo_noop_trig();
+  DROP FUNCTION fpo_noop_trig(), fpo_wait_trig();
 }
 
 session s1
@@ -168,6 +182,11 @@ step s1trig {
   FOR EACH ROW EXECUTE FUNCTION fpo_noop_trig();
 }
 step s1trigoff	{ ALTER TABLE products DISABLE TRIGGER products_noop; }
+step s1trigwait {
+  CREATE TRIGGER products_wait BEFORE UPDATE OR DELETE ON products
+  FOR EACH ROW EXECUTE FUNCTION fpo_wait_trig();
+}
+step s1wait	{ SET LOCAL fpo.wait = on; }
 
 session s2
 setup		{ SET datestyle TO ISO, YMD; }
@@ -264,6 +283,11 @@ step s2updprice {
   SET price = 10.00
   WHERE id = '[1,2)';
 }
+step s2updshrink {
+  UPDATE products
+  SET valid_at = '[2020-01-01,2025-06-01)'
+  WHERE id = '[1,2)';
+}
 step s2c	{ COMMIT; }
 step s2rc2	{ BEGIN ISOLATION LEVEL READ COMMITTED; }
 step s2c2	{ COMMIT; }
@@ -292,6 +316,31 @@ step s3updgap {
   RETURNING *;
 }
 step s3c	{ COMMIT; }
+step s3upd202502 {
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-02-01' TO '2025-03-01'
+  SET price = 30.00
+  WHERE id = '[1,2)';
+}
+step s3delleft {
+  DELETE FROM products
+  WHERE id = '[1,2)' AND valid_at = '[2020-01-01,2025-03-01)';
+}
+
+session s4
+setup		{ SET datestyle TO ISO, YMD; }
+step s4lock	{ SELECT pg_advisory_lock(42); }
+step s4unlock	{ SELECT pg_advisory_unlock(42); }
+step s4rc	{ BEGIN ISOLATION LEVEL READ COMMITTED; }
+step s4insN {
+  INSERT INTO products VALUES ('[1,2)', '[2024-01-01,2025-03-01)', 40.00);
+}
+step s4updL2 {
+  UPDATE products
+  SET price = 50.00
+  WHERE id = '[1,2)' AND valid_at = '[2025-04-01,2030-01-01)';
+}
+step s4c	{ COMMIT; }
 
 # ########################################
 # READ COMMITTED tests, UPDATE+UPDATE:
@@ -840,3 +889,45 @@ permutation s1rc s2rc s2del20242027 s1del2025 s2c s1c s1q
 # Without a temporal primary key, s1 can't tell s2's FOR PORTION OF delete
 # from a plain one, so it still raises.
 permutation s1rc s2rc s2del2027nopk s1upd2025nopk s2c s1c s1qnopk
+
+# ########################################
+# Chains, waits, and history added while we work
+# ########################################
+
+# In each of these, s2 splits the row s1 is updating into [2020,2025-03),
+# [2025-03,2025-04) and [2025-04,2030).  When s2 commits, s1 finds the two
+# leftovers, then fires its BEFORE trigger on the narrowed row and waits there
+# for s4's advisory lock.  That gives other sessions a chance to change the
+# leftovers before s1 follows them.
+
+# s3 splits the first leftover again.  s1 finds it changed when it gets there,
+# and follows its history into s3's new leftover in turn.
+permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3upd202502 s4unlock s1c s1q
+
+# s3 deletes the first leftover outright.  Nothing holds that history now, so
+# s1 skips it.
+permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4unlock s1c s1q
+
+# s3 deletes the first leftover, and s4 inserts new history in its place and
+# commits before s1 looks.  That is the entity's history in s1's target now,
+# so s1 updates it.
+permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4insN s4unlock s1c s1q
+
+# The same, but s4 is still in progress when s1 looks.  s1 waits for it, then
+# updates the new history.
+permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4rc s4insN s4unlock s4c s1c s1q
+
+# The mixed case.  s1 finds nothing where the first leftover was, then waits
+# for s4's update of the second leftover.  s4 also inserts new history where
+# the first leftover was, after s1 looked there.  s1 follows s4's update but
+# not its insert, as any READ COMMITTED UPDATE that follows a concurrent update
+# misses that transaction's inserts.  That is the extent of the guarantee: a
+# statement changes the history it reaches, as it is when it gets there, and
+# history added somewhere it has already looked is left alone, as with any
+# concurrent insert.
+permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4rc s4updL2 s4unlock s4insN s4c s1c s1q
+
+# An ordinary UPDATE that only shrinks the range moves no history into another
+# row.  s1 updates what is left, finds nothing for the rest, and raises
+# nothing.
+permutation s1rc s2rc s2updshrink s1upd2025 s2c s1c s1q
