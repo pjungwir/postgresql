@@ -485,6 +485,8 @@ typedef struct ForPortionOfState
 	ReturnSetInfo *fp_withoutPortionRsi;	/* without_portion rsi */
 	FmgrInfo   *fp_overlapsInfo;	/* overlaps flinfo, for CheckSplit */
 	Oid			fp_overlapsCollation;	/* overlaps input collation */
+	FmgrInfo   *fp_intersectInfo;	/* intersection of two values of the range
+									 * column's type */
 	Oid			fp_pkIndex;		/* temporal PK on the range column, or
 								 * InvalidOid */
 	List	   *fp_pendingHolders;	/* rows to follow, found by

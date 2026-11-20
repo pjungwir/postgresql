@@ -86,6 +86,54 @@ setup
   INSERT INTO products_nopk VALUES
 	('[1,2)', '[2020-01-01,2030-01-01)', 5.00);
 
+  CREATE TABLE fpo_rates (id int4range PRIMARY KEY, factor decimal NOT NULL);
+  INSERT INTO fpo_rates VALUES ('[1,2)', 2);
+
+  -- The partition holding id [1,2) has its columns in another order.
+  CREATE TABLE fpo_parts (
+	id int4range NOT NULL,
+	valid_at daterange NOT NULL,
+	price decimal NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS)) PARTITION BY LIST (id);
+  CREATE TABLE fpo_parts_1 (
+	price decimal NOT NULL,
+	dropme int,
+	valid_at daterange NOT NULL,
+	id int4range NOT NULL);
+  ALTER TABLE fpo_parts_1 DROP COLUMN dropme;
+  ALTER TABLE fpo_parts ATTACH PARTITION fpo_parts_1 FOR VALUES IN ('[1,2)');
+  CREATE TABLE fpo_parts_2 PARTITION OF fpo_parts FOR VALUES IN ('[2,3)');
+  INSERT INTO fpo_parts VALUES
+	('[1,2)', '[2020-01-01,2030-01-01)', 5.00),
+	('[2,3)', '[2020-01-01,2030-01-01)', 5.00);
+
+  CREATE TABLE fpo_inh (
+	id int4range NOT NULL,
+	valid_at daterange NOT NULL,
+	price decimal NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
+  CREATE TABLE fpo_inh_child (
+	note text,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS)) INHERITS (fpo_inh);
+  INSERT INTO fpo_inh_child VALUES
+	('[1,2)', '[2020-01-01,2030-01-01)', 5.00, 'child');
+
+  CREATE TABLE fpo_multi (
+	id int4range NOT NULL,
+	valid_at datemultirange NOT NULL,
+	price decimal NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
+  INSERT INTO fpo_multi VALUES
+	('[1,2)', datemultirange(daterange('2020-01-01', '2025-06-01')), 5.00);
+
+  CREATE TABLE fpo_deferrable (
+	id int4range NOT NULL,
+	valid_at daterange NOT NULL,
+	price decimal NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS) DEFERRABLE);
+  INSERT INTO fpo_deferrable VALUES
+	('[1,2)', '[2020-01-01,2030-01-01)', 5.00);
+
   -- Lets a session pause in the middle of a statement: if fpo.wait is on, the
   -- trigger waits for advisory lock 42, which session s4 holds.
   CREATE FUNCTION fpo_wait_trig() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -112,7 +160,8 @@ setup
 
 teardown
 {
-  DROP TABLE products, fpo_lockall_delete_gap, products_nopk;
+  DROP TABLE products, fpo_lockall_delete_gap, products_nopk, fpo_rates,
+	fpo_parts, fpo_inh, fpo_inh_child, fpo_multi, fpo_deferrable;
   DROP FUNCTION fpo_noop_trig(), fpo_wait_trig();
 }
 
@@ -163,7 +212,42 @@ step s1upd2025nopk {
   SET price = 8.00
   WHERE id = '[1,2)';
 }
+step s1updjoin {
+  UPDATE products
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = products.price * r.factor
+  FROM fpo_rates r
+  WHERE products.id = r.id AND products.id = '[1,2)';
+}
+step s1updparts {
+  UPDATE fpo_parts
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+}
+step s1updinh {
+  UPDATE fpo_inh
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+}
+step s1updmulti {
+  UPDATE fpo_multi
+  FOR PORTION OF valid_at (datemultirange(daterange('2025-01-01', '2026-01-01')))
+  SET price = 8.00
+  WHERE id = '[1,2)';
+}
+step s1upddefer {
+  UPDATE fpo_deferrable
+  FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+  SET price = 8.00
+  WHERE id = '[1,2)';
+}
 step s1q	{ SELECT * FROM products ORDER BY id, valid_at; }
+step s1qparts	{ SELECT tableoid::regclass, * FROM fpo_parts ORDER BY id, valid_at; }
+step s1qinh	{ SELECT tableoid::regclass, * FROM fpo_inh ORDER BY id, valid_at; }
+step s1qmulti	{ SELECT * FROM fpo_multi ORDER BY id, valid_at; }
+step s1qdefer	{ SELECT * FROM fpo_deferrable ORDER BY id, valid_at; }
 step s1qnopk	{ SELECT * FROM products_nopk ORDER BY id, valid_at; }
 step s1c	{ COMMIT; }
 step s1debug	{ SET LOCAL client_min_messages = debug1; }
@@ -260,6 +344,36 @@ step s2upd20242027 {
 }
 step s2upd2027nopk {
   UPDATE products_nopk
+  FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+}
+step s2upd2027parts {
+  UPDATE fpo_parts
+  FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+}
+step s2upd2027inh {
+  UPDATE fpo_inh
+  FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+  SET price = 10.00
+  WHERE id = '[1,2)';
+}
+step s2upd202503multi {
+  UPDATE fpo_multi
+  FOR PORTION OF valid_at (datemultirange(daterange('2025-03-01', '2025-04-01')))
+  SET price = 10.00
+  WHERE id = '[1,2)';
+}
+step s2replacemulti {
+  DELETE FROM fpo_multi WHERE id = '[1,2)';
+  INSERT INTO fpo_multi VALUES
+	('[1,2)', datemultirange(daterange('2021-01-01', '2022-01-01'),
+							daterange('2025-09-01', '2026-01-01')), 7.00);
+}
+step s2upd2027defer {
+  UPDATE fpo_deferrable
   FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
   SET price = 10.00
   WHERE id = '[1,2)';
@@ -931,3 +1045,35 @@ permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delle
 # row.  s1 updates what is left, finds nothing for the rest, and raises
 # nothing.
 permutation s1rc s2rc s2updshrink s1upd2025 s2c s1c s1q
+
+# ########################################
+# Joins, partitions, inheritance, multiranges
+# ########################################
+
+# EvalPlanQual recomputes the new price for each row s1 follows from that
+# row's own price, with the fpo_rates row s1 joined to originally.  s2 left
+# [2025-03,2025-04) at 10 and the rest at 5, so s1 gets 20 and 10.
+permutation s1rc s2rc s2upd202503 s1updjoin s2c s1c s1q
+
+# The leftovers of a partition stay in it, since rows with the same key are
+# always in the same partition, and s1 finds them through that partition's
+# own primary key.  This partition's columns are in another order than its
+# parent's.
+permutation s1rc s2rc s2upd2027parts s1updparts s2c s1c s1qparts
+
+# With inheritance, the leftovers stay in the child, and s1 finds them through
+# the child's primary key.
+permutation s1rc s2rc s2upd2027inh s1updinh s2c s1c s1qinh
+
+# A multirange row has at most one leftover, which may have a gap in it.
+permutation s1rc s2rc s2upd202503multi s1updmulti s2c s1c s1qmulti
+
+# s2 deletes the row and inserts new history for the key that overlaps both
+# the old row (in 2021) and s1's target (from 2025-09), but not the part of
+# s1's target the old row had.  That history was never in a row s1 chose,
+# so s1 leaves it alone.
+permutation s1rc s2rc s2replacemulti s1updmulti s2c s1c s1qmulti
+
+# A deferrable primary key can let rows overlap until commit, so s1 can't
+# rely on it to find the leftovers and still raises.
+permutation s1rc s2rc s2upd2027defer s1upddefer s2c s1c s1qdefer

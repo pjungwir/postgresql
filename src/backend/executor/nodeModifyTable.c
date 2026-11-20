@@ -73,6 +73,7 @@
 #include "storage/lmgr.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
+#include "utils/fmgroids.h"
 #include "utils/injection_point.h"
 #include "utils/lsyscache.h"
 #include "utils/rangetypes.h"
@@ -1646,10 +1647,12 @@ ExecForPortionOfPKIndex(Relation rel, AttrNumber rangeAttno)
  *		out of the row we were changing.
  *
  *		oldSlot holds the row as this statement first found it, and lost
- *		is what ExecForPortionOfLostHistory() returned.  We return the TIDs
- *		of rows with the same primary key whose range overlaps both a lost
- *		piece and our target.  Because the key is WITHOUT OVERLAPS, those
- *		rows hold exactly the entity's history in that period.
+ *		lists the history that has left it: what
+ *		ExecForPortionOfLostHistory() returned, or the row's whole range if
+ *		it was deleted.  We return the TIDs of rows with the same primary
+ *		key whose range overlaps the part of a lost piece within our
+ *		target.  Because the key is WITHOUT OVERLAPS, those rows hold
+ *		exactly the entity's history in that period.
  *
  *		The search uses a dirty snapshot, as
  *		check_exclusion_or_unique_constraint() does, so that it sees rows
@@ -1724,7 +1727,14 @@ retry:
 	{
 		IndexScanDesc scan;
 
-		scankeys[rangeKey].sk_argument = PointerGetDatum(piece);
+		/*
+		 * Look only for the part of the piece we target.  With a range,
+		 * overlapping the piece and the target separately would do as well,
+		 * but a multirange row could overlap each in a different place.
+		 */
+		scankeys[rangeKey].sk_argument =
+			FunctionCall2(fpoState->fp_intersectInfo,
+						  PointerGetDatum(piece), fpoState->fp_targetRange);
 		scan = index_beginscan(rel, indexRel, false, &DirtySnapshot, NULL,
 							   nkeys, 0, SO_NONE);
 		index_rescan(scan, scankeys, nkeys, NULL, 0);
@@ -1733,7 +1743,6 @@ retry:
 		{
 			TransactionId xwait;
 			bool		matches = true;
-			Datum		range;
 			bool		isnull;
 
 			/* GiST may return false positives, so check each key ourselves. */
@@ -1749,12 +1758,6 @@ retry:
 													  scankeys[i].sk_argument));
 			}
 			if (!matches)
-				continue;
-
-			range = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
-			if (!DatumGetBool(FunctionCall2Coll(fpoState->fp_overlapsInfo,
-												fpoState->fp_overlapsCollation,
-												range, fpoState->fp_targetRange)))
 				continue;
 
 			if (table_tuple_satisfies_snapshot(rel, slot, estate->es_snapshot))
@@ -6523,6 +6526,25 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 			fpoState->fp_overlapsInfo = palloc0_object(FmgrInfo);
 			fmgr_info(overlapsOp->opfuncid, fpoState->fp_overlapsInfo);
 			fpoState->fp_overlapsCollation = overlapsOp->inputcollid;
+
+			/*
+			 * ExecForPortionOfFindHolders() needs to intersect values of the
+			 * range column's type.  The planner only supports ranges and
+			 * multiranges here.
+			 */
+			fpoState->fp_intersectInfo = palloc0_object(FmgrInfo);
+			switch (get_typtype(getBaseType(forPortionOf->rangeVar->vartype)))
+			{
+				case TYPTYPE_RANGE:
+					fmgr_info(F_RANGE_INTERSECT, fpoState->fp_intersectInfo);
+					break;
+				case TYPTYPE_MULTIRANGE:
+					fmgr_info(F_MULTIRANGE_INTERSECT, fpoState->fp_intersectInfo);
+					break;
+				default:
+					elog(ERROR, "unexpected FOR PORTION OF column type %u",
+						 forPortionOf->rangeVar->vartype);
+			}
 		}
 
 		/*
@@ -6832,6 +6854,7 @@ ExecInitForPortionOf(ModifyTableState *mtstate, EState *estate,
 	leafState->fp_withoutPortionRsi = fpoState->fp_withoutPortionRsi;
 	leafState->fp_overlapsInfo = fpoState->fp_overlapsInfo;
 	leafState->fp_overlapsCollation = fpoState->fp_overlapsCollation;
+	leafState->fp_intersectInfo = fpoState->fp_intersectInfo;
 	map = ExecGetChildToRootMap(resultRelInfo);
 
 	/*
