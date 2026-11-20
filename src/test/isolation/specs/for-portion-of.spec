@@ -11,12 +11,12 @@
 # portion of history we were asked to change may no longer be reachable from
 # it.
 #
-# An UPDATE follows that history instead: it finds the rows that now hold it
-# through the table's temporal primary key and updates them too, as though
-# they were concurrent successors of the row it found (see
+# We follow that history instead: we find the rows that now hold it through
+# the table's temporal primary key and update or delete them too, as though
+# they were concurrent successors of the row we found (see
 # ExecForPortionOfFollow()).  A table without such a key can't do that, so
-# there we raise a serialization failure, and the client can retry.  DELETE
-# still raises in every case.
+# there we raise a serialization failure, and the client can retry.  A
+# concurrently deleted row still raises in every case.
 #
 # Either way, we act only when part of the range the row used to have, and no
 # longer has, overlaps the portion we target.  A concurrent update that leaves
@@ -406,35 +406,29 @@ permutation s1rc s2rc s1lock2025 s1del2025 s1c s2lock202503 s2upd202503 s2c s1q
 # s2 ignores the deleted row and sees its leftovers
 permutation s1rc s2rc s1lock2025 s1del2025 s1c s2lock20252026 s2upd20252026 s2c s1q
 
-# Problem:
-# s1 (without locking) overlooks the leftovers from s2
-# and EvalPlanQual no longer matches the row to be deleted either.
+# s1 (without locking) finds the row s2 narrowed, which EvalPlanQual no longer
+# matches, and follows its history into s2's leftover.
 permutation s1rc s2rc s2upd2027 s1del2025 s2c s1c s1q
 
-# Workaround:
 # s1 deletes the leftovers from s2
-# Locking is required or s1 won't see the leftovers.
+# s1's lock lets its DELETE take a snapshot that sees them.
 permutation s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s1del2025 s1c s1q
 
-# Problem:
-# s1 (without locking) overlooks the leftovers from s2
-# but EvalPlanQual still matches the row to be deleted.
+# s1 (without locking) deletes the row s2 narrowed, which EvalPlanQual still
+# matches, and follows the rest of its history into both of s2's leftovers.
 permutation s1rc s2rc s2upd202503 s1del2025 s2c s1c s1q
 
-# Workaround:
 # s1 deletes the new row from s2 and its leftovers
-# Locking is required or s1 won't see the leftovers.
+# s1's lock lets its DELETE take a snapshot that sees them.
 permutation s1rc s2rc s2lock202503 s2upd202503 s1lock2025 s2c s1del2025 s1c s1q
 
-# Problem:
-# s1 (without locking) overlooks the leftovers from s2
-# but EvalPlanQual still matches the row to be deleted,
-# and s1 leaves leftovers from the row created by s2.
+# s1 (without locking) deletes part of the row s2 narrowed, which EvalPlanQual
+# still matches, leaving a leftover of it, and follows the rest of its history
+# into s2's earlier leftover.
 permutation s1rc s2rc s2upd20252026 s1del2025 s2c s1c s1q
 
-# Workaround:
 # s1 deletes the new row from s2 and its leftovers
-# Locking is required or s1 won't see the leftovers.
+# s1's lock lets its DELETE take a snapshot that sees them.
 permutation s1rc s2rc s2lock20252026 s2upd20252026 s1lock2025 s2c s1del2025 s1c s1q
 
 # ########################################

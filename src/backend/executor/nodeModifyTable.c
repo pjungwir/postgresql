@@ -1471,8 +1471,8 @@ ExecForPortionOfOldRange(ResultRelInfo *resultRelInfo, ItemPointer tupleid)
  *		of the history that stayed in this row and silently leave the rest
  *		alone -- a lost update.
  *
- *		When the table has a temporal primary key on the range column, an
- *		UPDATE finds those rows through it and follows them instead (see
+ *		When the table has a temporal primary key on the range column, we
+ *		find those rows through it and follow them instead (see
  *		ExecForPortionOfQueueHolders()).  Otherwise they are not reachable
  *		from the row we hold, so we detect the case and report a
  *		serialization failure, which is what the higher isolation levels
@@ -1835,33 +1835,6 @@ ExecForPortionOfLogHolders(ResultRelInfo *resultRelInfo, List *holders)
 	}
 
 	ExecDropSingleTupleTableSlot(slot);
-}
-
-/* ----------------------------------------------------------------
- *		ExecForPortionOfReportHolders
- *
- *		At DEBUG1, look for and list the rows holding history a concurrent
- *		update moved out of our row, for a statement that does not follow
- *		them yet.
- * ----------------------------------------------------------------
- */
-static void
-ExecForPortionOfReportHolders(EState *estate,
-							  ResultRelInfo *resultRelInfo,
-							  Datum oldRange,
-							  TupleTableSlot *newSlot)
-{
-	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
-	List	   *lost;
-	List	   *holders;
-
-	if (!OidIsValid(fpoState->fp_pkIndex) || !message_level_is_interesting(DEBUG1))
-		return;
-
-	lost = ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot);
-	holders = ExecForPortionOfFindHolders(estate, resultRelInfo,
-										  fpoState->fp_existing, lost);
-	ExecForPortionOfLogHolders(resultRelInfo, holders);
 }
 
 /* ----------------------------------------------------------------
@@ -2582,15 +2555,10 @@ ldelete:
 							Assert(context->tmfd.traversed);
 
 							if (forPortionOf)
-							{
-								ExecForPortionOfReportHolders(estate,
-															  resultRelInfo,
-															  oldRange,
-															  inputslot);
-								ExecForPortionOfCheckSplit(resultRelInfo,
-														   oldRange,
-														   inputslot);
-							}
+								ExecForPortionOfQueueHolders(context,
+															 resultRelInfo,
+															 oldRange,
+															 inputslot);
 
 							epqslot = EvalPlanQual(context->epqstate,
 												   resultRelationDesc,
@@ -3633,15 +3601,15 @@ redo_act:
 /* ----------------------------------------------------------------
  *		ExecForPortionOfFollow
  *
- *		Update a row queued by ExecForPortionOfQueueHolders().
+ *		Update or delete a row queued by ExecForPortionOfQueueHolders().
  *
  *		The row holds history that a concurrent FOR PORTION OF change moved
  *		out of a row this statement chose, so we treat it as a concurrent
  *		successor of that row: we re-evaluate the plan for it with
  *		EvalPlanQual(), which reuses the original subplan row's other
- *		relations, and update it through ExecUpdate() if it still
- *		qualifies.  If it has itself been split since we found it,
- *		ExecUpdate() queues its successors in turn.
+ *		relations, and update or delete it through ExecUpdate() or
+ *		ExecDelete() if it still qualifies.  If it has itself been split
+ *		since we found it, they queue its successors in turn.
  *
  *		Returns a RETURNING slot, or NULL.
  * ----------------------------------------------------------------
@@ -3670,6 +3638,11 @@ ExecForPortionOfFollow(ModifyTableContext *context,
 	if (TupIsNull(epqslot))
 		return NULL;
 
+	if (context->mtstate->operation == CMD_DELETE)
+		return ExecDelete(context, resultRelInfo, &tupleid, NULL,
+						  true, false, canSetTag, NULL, NULL, NULL);
+
+	Assert(context->mtstate->operation == CMD_UPDATE);
 	if (unlikely(!resultRelInfo->ri_projectNewInfoValid))
 		ExecInitUpdateProjection(context->mtstate, resultRelInfo);
 
@@ -5468,7 +5441,6 @@ ExecModifyTable(PlanState *pstate)
 			context.planSlot = node->mt_forPortionOfPlanSlot;
 			context.cpDeletedSlot = NULL;
 
-			Assert(operation == CMD_UPDATE);
 			slot = ExecForPortionOfFollow(&context,
 										  node->mt_forPortionOfHolderRel,
 										  holder, node->canSetTag);
