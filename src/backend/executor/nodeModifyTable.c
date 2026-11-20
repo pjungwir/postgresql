@@ -1844,16 +1844,23 @@ ExecForPortionOfLogHolders(ResultRelInfo *resultRelInfo, List *holders)
  *		we are changing.
  *
  *		oldRange is the range the row had when we chose it (still in
- *		fp_existing), and newSlot holds its latest version.  If part of our
- *		target has gone, we find the rows that now hold it and queue them
+ *		fp_existing), and newSlot holds its latest version, or is NULL if
+ *		the row was deleted.  If part of our target has gone, we find the
+ *		rows that now hold it and queue them
  *		on the ModifyTable node, which hands each one to
  *		ExecForPortionOfFollow() once the current row is finished.  Doing
  *		them later, rather than here, keeps the EvalPlanQual state for one
  *		row at a time, and gives each one its own RETURNING row.
  *
+ *		A deleted row may have been removed by a FOR PORTION OF delete that
+ *		re-inserted the history it did not target, so we look for that
+ *		history too.  If there is none, it was a plain delete, and the
+ *		caller skips the row as READ COMMITTED always has.
+ *
  *		Without a temporal primary key on the range column we have no
  *		dependable way to find those rows, so we raise a serialization
- *		failure instead, as ExecForPortionOfCheckSplit() explains.
+ *		failure instead, as ExecForPortionOfCheckSplit() and
+ *		ExecForPortionOfConcurrentDelete() explain.
  * ----------------------------------------------------------------
  */
 static void
@@ -1871,6 +1878,8 @@ ExecForPortionOfQueueHolders(ModifyTableContext *context,
 
 	if (!OidIsValid(fpoState->fp_pkIndex))
 	{
+		if (newSlot == NULL)
+			ExecForPortionOfConcurrentDelete();
 		ExecForPortionOfCheckSplit(resultRelInfo, oldRange, newSlot);
 		return;
 	}
@@ -1878,7 +1887,10 @@ ExecForPortionOfQueueHolders(ModifyTableContext *context,
 	/* The queue must outlast the per-tuple context. */
 	oldcxt = MemoryContextSwitchTo(estate->es_query_cxt);
 
-	lost = ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot);
+	if (newSlot == NULL)
+		lost = list_make1(DatumGetPointer(datumCopy(oldRange, false, -1)));
+	else
+		lost = ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot);
 	holders = ExecForPortionOfFindHolders(estate, resultRelInfo,
 										  fpoState->fp_existing, lost);
 	ExecForPortionOfLogHolders(resultRelInfo, holders);
@@ -1905,7 +1917,8 @@ ExecForPortionOfQueueHolders(ModifyTableContext *context,
  *		A FOR PORTION OF delete that only covers part of a row's history
  *		deletes the row and inserts the remaining history as new rows, so a
  *		concurrently deleted row may have left behind history we were
- *		supposed to change.  We cannot tell that case apart from a plain
+ *		supposed to change.  Without a temporal primary key on the range
+ *		column we cannot look for it, nor tell that case apart from a plain
  *		delete, which we would be entitled to ignore, so we report a
  *		serialization failure for both.
  * ----------------------------------------------------------------
@@ -2603,7 +2616,10 @@ ldelete:
 
 						case TM_Deleted:
 							if (forPortionOf)
-								ExecForPortionOfConcurrentDelete();
+								ExecForPortionOfQueueHolders(context,
+															 resultRelInfo,
+															 oldRange,
+															 NULL);
 							/* tuple already deleted; nothing to do */
 							return NULL;
 
@@ -2634,7 +2650,10 @@ ldelete:
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
 				if (resultRelInfo->ri_forPortionOf)
-					ExecForPortionOfConcurrentDelete();
+					ExecForPortionOfQueueHolders(context, resultRelInfo,
+												 ExecForPortionOfOldRange(resultRelInfo,
+																		  tupleid),
+												 NULL);
 				/* tuple already deleted; nothing to do */
 				return NULL;
 
@@ -3532,7 +3551,10 @@ redo_act:
 
 						case TM_Deleted:
 							if (forPortionOf)
-								ExecForPortionOfConcurrentDelete();
+								ExecForPortionOfQueueHolders(context,
+															 resultRelInfo,
+															 oldRange,
+															 NULL);
 							/* tuple already deleted; nothing to do */
 							return NULL;
 
@@ -3573,7 +3595,10 @@ redo_act:
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
 				if (resultRelInfo->ri_forPortionOf)
-					ExecForPortionOfConcurrentDelete();
+					ExecForPortionOfQueueHolders(context, resultRelInfo,
+												 ExecForPortionOfOldRange(resultRelInfo,
+																		  tupleid),
+												 NULL);
 				/* tuple already deleted; nothing to do */
 				return NULL;
 
