@@ -110,6 +110,7 @@ step s1del2025 {
 }
 step s1q	{ SELECT * FROM products ORDER BY id, valid_at; }
 step s1c	{ COMMIT; }
+step s1debug	{ SET LOCAL client_min_messages = debug1; }
 step s1lockgap {
   SELECT * FROM fpo_lockall_delete_gap WHERE id = '[1,2)' FOR UPDATE;
 }
@@ -760,3 +761,12 @@ permutation s1trig s1rc s2rc s2updprice s1upd2025 s2c s1c s1q
 
 # A disabled trigger still takes that path.
 permutation s1trig s1trigoff s1rc s2rc s2upd2027 s1upd2025 s2c s1c s1q
+
+# ########################################
+# Finding the rows that hold the lost history:
+# ########################################
+
+# s2 splits the row s1 is about to update, moving 2025 into the leftover
+# [2020,2027).  Before s1 raises the error, it finds that leftover through the
+# temporal primary key and reports it at DEBUG1.
+permutation s1rc s1debug s2rc s2upd2027 s1upd2025 s2c s1c s1q

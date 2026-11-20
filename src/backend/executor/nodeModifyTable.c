@@ -53,6 +53,7 @@
 
 #include "postgres.h"
 
+#include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/tableam.h"
 #include "access/tupconvert.h"
@@ -73,6 +74,7 @@
 #include "utils/builtins.h"
 #include "utils/datum.h"
 #include "utils/injection_point.h"
+#include "utils/lsyscache.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
@@ -1489,6 +1491,27 @@ ExecForPortionOfCheckSplit(ResultRelInfo *resultRelInfo,
 						   Datum oldRange,
 						   TupleTableSlot *newSlot)
 {
+	if (ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot) != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to concurrent update"),
+				 errdetail("A concurrent transaction moved part of the history targeted by FOR PORTION OF into a row this statement cannot see."),
+				 errhint("Retry the transaction.")));
+}
+
+/* ----------------------------------------------------------------
+ *		ExecForPortionOfLostHistory
+ *
+ *		Return the parts of oldRange that the row in newSlot no longer
+ *		covers and that overlap the portion this statement targets, as a
+ *		list of range or multirange Datums.
+ * ----------------------------------------------------------------
+ */
+List *
+ExecForPortionOfLostHistory(ResultRelInfo *resultRelInfo,
+							Datum oldRange,
+							TupleTableSlot *newSlot)
+{
 	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
 	PgStat_FunctionCallUsage fcusage;
 	FmgrInfo	flinfo;
@@ -1496,6 +1519,7 @@ ExecForPortionOfCheckSplit(ResultRelInfo *resultRelInfo,
 	ReturnSetInfo *rsi = &rsi_data;
 	Datum		newRange;
 	bool		isnull;
+	List	   *result = NIL;
 
 	LOCAL_FCINFO(fcinfo, 2);
 
@@ -1556,12 +1580,270 @@ ExecForPortionOfCheckSplit(ResultRelInfo *resultRelInfo,
 		if (DatumGetBool(FunctionCall2Coll(fpoState->fp_overlapsInfo,
 										   fpoState->fp_overlapsCollation,
 										   lost, fpoState->fp_targetRange)))
-			ereport(ERROR,
-					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
-					 errmsg("could not serialize access due to concurrent update"),
-					 errdetail("A concurrent transaction moved part of the history targeted by FOR PORTION OF into a row this statement cannot see."),
-					 errhint("Retry the transaction.")));
+		{
+			/*
+			 * The function's results live in its multi-call memory, which
+			 * goes away when it returns the last one.
+			 */
+			result = lappend(result, DatumGetPointer(datumCopy(lost, false, -1)));
+		}
 	}
+
+	return result;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecForPortionOfPKIndex
+ *
+ *		Return the OID of rel's primary key if it is temporal and its
+ *		WITHOUT OVERLAPS column is rangeAttno, else InvalidOid.
+ *
+ *		Such a key lets us find the rows that hold an entity's history
+ *		during a given period with one index scan.  A deferrable key is no
+ *		use, because it can let an entity's rows overlap until commit.
+ * ----------------------------------------------------------------
+ */
+static Oid
+ExecForPortionOfPKIndex(Relation rel, AttrNumber rangeAttno)
+{
+	Oid			indexOid;
+	Relation	indexRel;
+	bool		usable;
+	int			nkeys;
+
+	if (rel->rd_rel->relkind != RELKIND_RELATION)
+		return InvalidOid;
+
+	indexOid = RelationGetPrimaryKeyIndex(rel, false);
+	if (!OidIsValid(indexOid))
+		return InvalidOid;
+
+	indexRel = index_open(indexOid, AccessShareLock);
+	nkeys = IndexRelationGetNumberOfKeyAttributes(indexRel);
+	usable = indexRel->rd_index->indisexclusion &&
+		indexRel->rd_index->indkey.values[nkeys - 1] == rangeAttno;
+	index_close(indexRel, NoLock);
+
+	return usable ? indexOid : InvalidOid;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecForPortionOfFindHolders
+ *
+ *		Find the rows that now hold history a concurrent transaction moved
+ *		out of the row we were changing.
+ *
+ *		oldSlot holds the row as this statement first found it, and lost
+ *		is what ExecForPortionOfLostHistory() returned.  We return the TIDs
+ *		of rows with the same primary key whose range overlaps both a lost
+ *		piece and our target.  Because the key is WITHOUT OVERLAPS, those
+ *		rows hold exactly the entity's history in that period.
+ *
+ *		The search uses a dirty snapshot, as
+ *		check_exclusion_or_unique_constraint() does, so that it sees rows
+ *		inserted or deleted by transactions still in progress.  We wait for
+ *		those and search again, so that what we return is committed (or our
+ *		own).  We skip rows our statement's snapshot can see, since the
+ *		main scan reaches those by itself, and rows our own transaction
+ *		wrote after that snapshot was taken, which are this statement's own
+ *		new versions and leftovers.
+ *
+ *		Returns NIL if the table has no usable primary key.
+ * ----------------------------------------------------------------
+ */
+List *
+ExecForPortionOfFindHolders(EState *estate,
+							ResultRelInfo *resultRelInfo,
+							TupleTableSlot *oldSlot,
+							List *lost)
+{
+	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	Relation	indexRel;
+	Oid		   *ops;
+	Oid		   *procs;
+	uint16	   *strats;
+	Oid		   *collations;
+	int			nkeys;
+	int			rangeKey;
+	Datum		keyValues[INDEX_MAX_KEYS];
+	ScanKeyData scankeys[INDEX_MAX_KEYS];
+	SnapshotData DirtySnapshot;
+	SnapshotData ownSnapshot;
+	TupleTableSlot *slot;
+	List	   *result;
+
+	if (!OidIsValid(fpoState->fp_pkIndex) || lost == NIL)
+		return NIL;
+
+	indexRel = index_open(fpoState->fp_pkIndex, AccessShareLock);
+	RelationGetExclusionInfo(indexRel, &ops, &procs, &strats);
+	collations = indexRel->rd_indcollation;
+	nkeys = IndexRelationGetNumberOfKeyAttributes(indexRel);
+	rangeKey = nkeys - 1;
+
+	/* Primary key columns are never null, and never expressions. */
+	for (int i = 0; i < nkeys; i++)
+	{
+		bool		isnull;
+
+		keyValues[i] = slot_getattr(oldSlot,
+									indexRel->rd_index->indkey.values[i],
+									&isnull);
+		Assert(!isnull);
+		ScanKeyEntryInitialize(&scankeys[i], 0, i + 1, strats[i], InvalidOid,
+							   collations[i], procs[i], keyValues[i]);
+	}
+
+	InitDirtySnapshot(DirtySnapshot);
+
+	/*
+	 * A copy of our snapshot that also sees everything our transaction has
+	 * done since, so we can tell our own new rows from other transactions'.
+	 */
+	ownSnapshot = *estate->es_snapshot;
+	ownSnapshot.curcid = InvalidCommandId;
+
+	slot = table_slot_create(rel, NULL);
+
+retry:
+	result = NIL;
+	foreach_ptr(void, piece, lost)
+	{
+		IndexScanDesc scan;
+
+		scankeys[rangeKey].sk_argument = PointerGetDatum(piece);
+		scan = index_beginscan(rel, indexRel, false, &DirtySnapshot, NULL,
+							   nkeys, 0, SO_NONE);
+		index_rescan(scan, scankeys, nkeys, NULL, 0);
+
+		while (table_index_getnext_slot(scan, ForwardScanDirection, slot))
+		{
+			TransactionId xwait;
+			bool		matches = true;
+			Datum		range;
+			bool		isnull;
+
+			/* GiST may return false positives, so check each key ourselves. */
+			for (int i = 0; i < nkeys && matches; i++)
+			{
+				Datum		value = slot_getattr(slot,
+												 indexRel->rd_index->indkey.values[i],
+												 &isnull);
+
+				matches = !isnull &&
+					DatumGetBool(OidFunctionCall2Coll(procs[i], collations[i],
+													  value,
+													  scankeys[i].sk_argument));
+			}
+			if (!matches)
+				continue;
+
+			range = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
+			if (!DatumGetBool(FunctionCall2Coll(fpoState->fp_overlapsInfo,
+												fpoState->fp_overlapsCollation,
+												range, fpoState->fp_targetRange)))
+				continue;
+
+			if (table_tuple_satisfies_snapshot(rel, slot, estate->es_snapshot))
+				continue;
+
+			/*
+			 * Wait for an in-progress inserter or deleter, then start over.
+			 * Restarting the whole search is simplest, and this is rare.
+			 */
+			xwait = TransactionIdIsValid(DirtySnapshot.xmin) ?
+				DirtySnapshot.xmin : DirtySnapshot.xmax;
+			if (TransactionIdIsValid(xwait))
+			{
+				index_endscan(scan);
+				if (DirtySnapshot.speculativeToken)
+					SpeculativeInsertionWait(DirtySnapshot.xmin,
+											 DirtySnapshot.speculativeToken);
+				else
+					XactLockTableWait(xwait, rel, &slot->tts_tid,
+									  XLTW_FetchUpdated);
+				list_free_deep(result);
+				goto retry;
+			}
+
+			if (table_tuple_satisfies_snapshot(rel, slot, &ownSnapshot))
+				continue;
+
+			/* A row can overlap more than one lost piece. */
+			foreach_ptr(ItemPointerData, seen, result)
+			{
+				if (ItemPointerEquals(seen, &slot->tts_tid))
+				{
+					matches = false;
+					break;
+				}
+			}
+			if (matches)
+			{
+				ItemPointer tid = palloc_object(ItemPointerData);
+
+				ItemPointerCopy(&slot->tts_tid, tid);
+				result = lappend(result, tid);
+			}
+		}
+
+		index_endscan(scan);
+	}
+
+	ExecDropSingleTupleTableSlot(slot);
+	index_close(indexRel, NoLock);
+
+	return result;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecForPortionOfReportHolders
+ *
+ *		At DEBUG1, list the rows ExecForPortionOfFindHolders() finds for
+ *		history a concurrent update moved out of our row.  Nothing acts on
+ *		them yet; this lets the search be tested on its own.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecForPortionOfReportHolders(EState *estate,
+							  ResultRelInfo *resultRelInfo,
+							  Datum oldRange,
+							  TupleTableSlot *newSlot)
+{
+	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	Form_pg_attribute att;
+	Oid			typoutput;
+	bool		typisvarlena;
+	List	   *lost;
+	List	   *holders;
+	TupleTableSlot *slot;
+
+	if (!OidIsValid(fpoState->fp_pkIndex) || !message_level_is_interesting(DEBUG1))
+		return;
+
+	lost = ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot);
+	holders = ExecForPortionOfFindHolders(estate, resultRelInfo,
+										  fpoState->fp_existing, lost);
+
+	att = TupleDescAttr(RelationGetDescr(rel), fpoState->fp_rangeAttno - 1);
+	getTypeOutputInfo(att->atttypid, &typoutput, &typisvarlena);
+	slot = table_slot_create(rel, NULL);
+
+	foreach_ptr(ItemPointerData, tid, holders)
+	{
+		Datum		range;
+		bool		isnull;
+
+		if (!table_tuple_fetch_row_version(rel, tid, SnapshotAny, slot))
+			elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
+		range = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
+		elog(DEBUG1, "FOR PORTION OF history moved to the row with %s %s",
+			 NameStr(att->attname), OidOutputFunctionCall(typoutput, range));
+	}
+
+	ExecDropSingleTupleTableSlot(slot);
 }
 
 /* ----------------------------------------------------------------
@@ -2222,9 +2504,15 @@ ldelete:
 							Assert(context->tmfd.traversed);
 
 							if (forPortionOf)
+							{
+								ExecForPortionOfReportHolders(estate,
+															  resultRelInfo,
+															  oldRange,
+															  inputslot);
 								ExecForPortionOfCheckSplit(resultRelInfo,
 														   oldRange,
 														   inputslot);
+							}
 
 							epqslot = EvalPlanQual(context->epqstate,
 												   resultRelationDesc,
@@ -3159,9 +3447,15 @@ redo_act:
 							Assert(context->tmfd.traversed);
 
 							if (forPortionOf)
+							{
+								ExecForPortionOfReportHolders(estate,
+															  resultRelInfo,
+															  oldRange,
+															  inputslot);
 								ExecForPortionOfCheckSplit(resultRelInfo,
 														   oldRange,
 														   inputslot);
+							}
 
 							epqslot = EvalPlanQual(context->epqstate,
 												   resultRelationDesc,
@@ -6015,6 +6309,14 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 			fpoState->fp_overlapsCollation = overlapsOp->inputcollid;
 		}
 
+		/*
+		 * A partitioned table's rows are in its partitions, and each one gets
+		 * its own primary key in ExecInitForPortionOf().
+		 */
+		fpoState->fp_pkIndex =
+			ExecForPortionOfPKIndex(rootRelInfo->ri_RelationDesc,
+									fpoState->fp_rangeAttno);
+
 		/* Initialize slot for the existing tuple */
 
 		fpoState->fp_existing =
@@ -6325,6 +6627,10 @@ ExecInitForPortionOf(ModifyTableState *mtstate, EState *estate,
 		leafState->fp_rangeAttno = map->attrMap->attnums[fpoState->fp_rangeAttno - 1];
 	else
 		leafState->fp_rangeAttno = fpoState->fp_rangeAttno;
+
+	leafState->fp_pkIndex =
+		ExecForPortionOfPKIndex(resultRelInfo->ri_RelationDesc,
+								leafState->fp_rangeAttno);
 
 	/*
 	 * For partitioned tables we must read the leftovers using the child

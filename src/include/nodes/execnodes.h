@@ -485,6 +485,8 @@ typedef struct ForPortionOfState
 	ReturnSetInfo *fp_withoutPortionRsi;	/* without_portion rsi */
 	FmgrInfo   *fp_overlapsInfo;	/* overlaps flinfo, for CheckSplit */
 	Oid			fp_overlapsCollation;	/* overlaps input collation */
+	Oid			fp_pkIndex;		/* temporal PK on the range column, or
+								 * InvalidOid */
 	void	   *fp_domaininfo;	/* cache space for domain_check() */
 } ForPortionOfState;
 
