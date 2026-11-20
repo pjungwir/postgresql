@@ -487,6 +487,8 @@ typedef struct ForPortionOfState
 	Oid			fp_overlapsCollation;	/* overlaps input collation */
 	Oid			fp_pkIndex;		/* temporal PK on the range column, or
 								 * InvalidOid */
+	List	   *fp_pendingHolders;	/* rows to follow, found by
+									 * ExecForPortionOfCollectHolders() */
 	void	   *fp_domaininfo;	/* cache space for domain_check() */
 } ForPortionOfState;
 

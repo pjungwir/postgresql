@@ -3497,17 +3497,18 @@ GetTupleForTrigger(EState *estate,
 				{
 					/*
 					 * For FOR PORTION OF, following the update chain isn't
-					 * enough: complain if the concurrent change moved part of
-					 * our target out of this row.  table_tuple_lock() has
-					 * advanced tid to the latest version, so look up the
-					 * range the row had when we chose it by its original tid.
-					 * See ExecForPortionOfCheckSplit().
+					 * enough: the concurrent change may have moved part of
+					 * our target out of this row, and we must follow it too.
+					 * table_tuple_lock() has advanced tid to the latest
+					 * version, so look up the range the row had when we chose
+					 * it by its original tid.  See
+					 * ExecForPortionOfCollectHolders().
 					 */
 					if (relinfo->ri_forPortionOf)
-						ExecForPortionOfCheckSplit(relinfo,
-												   ExecForPortionOfOldRange(relinfo,
-																			&origtid),
-												   oldslot);
+						ExecForPortionOfCollectHolders(estate, relinfo,
+													   ExecForPortionOfOldRange(relinfo,
+																				&origtid),
+													   oldslot);
 
 					/*
 					 * Recheck the tuple using EPQ, if requested.  Otherwise,
@@ -3552,8 +3553,12 @@ GetTupleForTrigger(EState *estate,
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
+				/* FOR PORTION OF must follow any history it left behind. */
 				if (relinfo->ri_forPortionOf)
-					ExecForPortionOfConcurrentDelete();
+					ExecForPortionOfCollectHolders(estate, relinfo,
+												   ExecForPortionOfOldRange(relinfo,
+																			&origtid),
+												   NULL);
 				/* tuple was deleted */
 				return false;
 

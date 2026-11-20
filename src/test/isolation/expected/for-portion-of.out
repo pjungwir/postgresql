@@ -4538,15 +4538,16 @@ step s1upd2025:
  <waiting ...>
 step s2c: COMMIT;
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2027-01-01)| 5.00
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2027-01-01)| 5.00
 [1,2)|[2027-01-01,2028-01-01)|10.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
-(3 rows)
+(5 rows)
 
 
 starting permutation: s1trig s1rc s2rc s2del2027 s1upd2025 s2c s1c s1q
@@ -4569,14 +4570,15 @@ step s1upd2025:
  <waiting ...>
 step s2c: COMMIT;
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2027-01-01)| 5.00
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2027-01-01)| 5.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
-(2 rows)
+(4 rows)
 
 
 starting permutation: s1trig s1rc s2rc s2upd2027 s1del2025 s2c s1c s1q
@@ -4599,15 +4601,15 @@ step s1del2025:
  <waiting ...>
 step s2c: COMMIT;
 step s1del2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2027-01-01)| 5.00
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2026-01-01,2027-01-01)| 5.00
 [1,2)|[2027-01-01,2028-01-01)|10.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
-(3 rows)
+(4 rows)
 
 
 starting permutation: s1trig s1rc s2rc s2del2027 s1del2025 s2c s1c s1q
@@ -4629,14 +4631,14 @@ step s1del2025:
  <waiting ...>
 step s2c: COMMIT;
 step s1del2025: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2027-01-01)| 5.00
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2026-01-01,2027-01-01)| 5.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
-(2 rows)
+(3 rows)
 
 
 starting permutation: s1trig s1rc s2rc s2updprice s1upd2025 s2c s1c s1q
@@ -4691,15 +4693,16 @@ step s1upd2025:
  <waiting ...>
 step s2c: COMMIT;
 step s1upd2025: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2020-01-01,2027-01-01)| 5.00
+[1,2)|[2020-01-01,2025-01-01)| 5.00
+[1,2)|[2025-01-01,2026-01-01)| 8.00
+[1,2)|[2026-01-01,2027-01-01)| 5.00
 [1,2)|[2027-01-01,2028-01-01)|10.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
-(3 rows)
+(5 rows)
 
 
 starting permutation: s1rc s1debug s2rc s2upd2027 s1upd2025 s2c s1c s1q

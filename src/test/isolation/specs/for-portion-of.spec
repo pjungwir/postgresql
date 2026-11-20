@@ -788,7 +788,8 @@ permutation s1rc s2rc s3rc s1lockgap s1delgap s2lockgap s3lockgap s1c s3updgap s
 
 # A BEFORE row trigger makes the executor lock the row and run EvalPlanQual
 # before calling the trigger, rather than when the update or delete finds the
-# row changed.  The check has to happen there too, or s1's change is lost.
+# row changed.  s1 has to follow the history from there too, or its change is
+# lost.  Each of these should end the same as its twin without the trigger.
 permutation s1trig s1rc s2rc s2upd2027 s1upd2025 s2c s1c s1q
 permutation s1trig s1rc s2rc s2del2027 s1upd2025 s2c s1c s1q
 permutation s1trig s1rc s2rc s2upd2027 s1del2025 s2c s1c s1q

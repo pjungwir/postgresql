@@ -32,16 +32,9 @@ extern void ExecInitMergeTupleSlots(ModifyTableState *mtstate,
 
 extern Datum ExecForPortionOfOldRange(ResultRelInfo *resultRelInfo,
 									  ItemPointer tupleid);
-extern void ExecForPortionOfCheckSplit(ResultRelInfo *resultRelInfo,
-									   Datum oldRange,
-									   TupleTableSlot *newSlot);
-extern List *ExecForPortionOfLostHistory(ResultRelInfo *resultRelInfo,
-										 Datum oldRange,
-										 TupleTableSlot *newSlot);
-extern List *ExecForPortionOfFindHolders(EState *estate,
-										 ResultRelInfo *resultRelInfo,
-										 TupleTableSlot *oldSlot,
-										 List *lost);
-pg_noreturn extern void ExecForPortionOfConcurrentDelete(void);
+extern void ExecForPortionOfCollectHolders(EState *estate,
+										   ResultRelInfo *resultRelInfo,
+										   Datum oldRange,
+										   TupleTableSlot *newSlot);
 
 #endif							/* NODEMODIFYTABLE_H */
