@@ -133,5 +133,7 @@ permutation s1b s2b s3b s1lock2020 s2lock2020 s3lock2020 s1c s2c s3c
 # update the narrowed row and waits for f1.  f2 (tiny deadlock_timeout) detects
 # the deadlock and is rolled back, and f1 finishes, following both leftovers.
 # f2 starts waiting only once the cycle is complete, so its one deadlock check
-# always finds it.  The marker on f1upd2025 reports f2's error first.
-permutation f3lock f1b f1wait f2b f2split f1upd2025(f2updmid) f2c f2b2 f2updleft f3unlock f2updmid f2c2 f1c f1q
+# always finds it.  The marker on f1upd2025 reports f2's error first, and the
+# one on f2updmid reports f2 as waiting even when its deadlock check beats
+# the tester's.
+permutation f3lock f1b f1wait f2b f2split f1upd2025(f2updmid) f2c f2b2 f2updleft f3unlock f2updmid(*) f2c2 f1c f1q
