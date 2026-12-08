@@ -11,23 +11,20 @@
 # portion of history we were asked to change may no longer be reachable from
 # it.
 #
-# We follow that history instead: we find the rows that now hold it through
-# the table's temporal primary key and update or delete them too, as though
-# they were concurrent successors of the row we found (see
-# ExecForPortionOfFollow()).  A table without such a key can't do that, so
-# there we raise a serialization failure, and the client can retry.  A
-# concurrently deleted row is treated the same way: if a FOR PORTION OF delete
-# left some of our target in new rows, we follow it there, and if not, the
-# row is simply gone.
+# We follow that history instead: through the table's temporal primary key we
+# find the rows the concurrent transaction wrote in its place, and update or
+# delete them too, as though they were concurrent successors of the row we
+# found (see ExecForPortionOfFollow()).  History some other transaction
+# inserted is left alone, like any concurrent insert.  A table without such a
+# key can't do that, so there we raise a serialization failure, and the client
+# can retry.  A concurrently deleted row is treated the same way: if a FOR
+# PORTION OF delete left some of our target in new rows, we follow it there,
+# and if not, the row is simply gone.
 #
 # Either way, we act only when part of the range the row used to have, and no
 # longer has, overlaps the portion we target.  A concurrent update that leaves
 # the application time alone, or one whose target contains ours, needs
 # nothing more.  Both cases are tested below.
-#
-# A concurrently deleted row is reported the same way, because a partial
-# FOR PORTION OF delete removes the row and re-inserts the history it did not
-# target, and we cannot tell that apart from a plain delete.
 #
 # Locking the rows first with SELECT FOR UPDATE is not a dependable way to
 # avoid all this, even though many of the permutations here do it, and the
@@ -134,6 +131,88 @@ setup
   INSERT INTO fpo_deferrable VALUES
 	('[1,2)', '[2020-01-01,2030-01-01)', 5.00);
 
+  -- Tables for following history whose key, partition or version changed.
+  CREATE TABLE fpo_k (
+	id int4range NOT NULL,
+	valid_at int4range NOT NULL,
+	n int NOT NULL,
+	tag text NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
+  INSERT INTO fpo_k VALUES ('[1,2)', '[1,10)', 0, 'a');
+
+  CREATE TABLE fpo_gen (
+	id int4range NOT NULL,
+	valid_at int4range NOT NULL,
+	n int NOT NULL,
+	half int4range GENERATED ALWAYS AS
+	  (int4range(lower(valid_at) / 50, lower(valid_at) / 50 + 1)) STORED,
+	PRIMARY KEY (id, half, valid_at WITHOUT OVERLAPS));
+  INSERT INTO fpo_gen (id, valid_at, n) VALUES ('[1,2)', '[10,100)', 0);
+
+  -- Partitioned on the range column, so only the partitions have keys.
+  CREATE TABLE fpo_rp (
+	id int4range NOT NULL,
+	valid_at int4range NOT NULL,
+	n int NOT NULL) PARTITION BY RANGE (valid_at);
+  CREATE TABLE fpo_rp_lo PARTITION OF fpo_rp
+	(PRIMARY KEY (id, valid_at WITHOUT OVERLAPS))
+	FOR VALUES FROM (MINVALUE) TO ('[5,6)');
+  CREATE TABLE fpo_rp_hi PARTITION OF fpo_rp
+	(PRIMARY KEY (id, valid_at WITHOUT OVERLAPS))
+	FOR VALUES FROM ('[5,6)') TO (MAXVALUE);
+  INSERT INTO fpo_rp VALUES ('[1,2)', '[1,10)', 0);
+
+  -- Updating entity 2 changes entity 1's history from a trigger.
+  CREATE TABLE fpo_own (
+	id int4range NOT NULL,
+	valid_at int4range NOT NULL,
+	n int NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
+  INSERT INTO fpo_own VALUES ('[2,3)', '[0,100)', 0), ('[1,2)', '[0,100)', 0);
+  CREATE FUNCTION fpo_own_trig() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN
+	IF OLD.id = '[2,3)' THEN
+	  UPDATE fpo_own SET n = 1000 WHERE id = '[1,2)' AND valid_at = '[60,100)';
+	END IF;
+	RETURN NEW;
+  END;
+  $$;
+  CREATE TRIGGER fpo_own_trig BEFORE UPDATE ON fpo_own
+	FOR EACH ROW EXECUTE FUNCTION fpo_own_trig();
+
+  -- Every row inserted gets key [2,3), leftovers included.
+  CREATE TABLE fpo_tk (
+	id int4range NOT NULL,
+	valid_at int4range NOT NULL,
+	n int NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
+  INSERT INTO fpo_tk VALUES ('[1,2)', '[0,10)', 0);
+  CREATE FUNCTION fpo_tk_trig() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN
+	NEW.id := '[2,3)';
+	RETURN NEW;
+  END;
+  $$;
+  CREATE TRIGGER fpo_tk_trig BEFORE INSERT ON fpo_tk
+	FOR EACH ROW EXECUTE FUNCTION fpo_tk_trig();
+
+  CREATE TABLE fpo_j (
+	id int4range NOT NULL,
+	valid_at int4range NOT NULL,
+	n int NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
+  INSERT INTO fpo_j VALUES ('[1,2)', '[0,100)', 0);
+  CREATE TABLE fpo_adj (r int4range NOT NULL, x int NOT NULL);
+  INSERT INTO fpo_adj VALUES ('[0,40)', 1), ('[60,100)', 1000);
+
+  CREATE TABLE fpo_stale (
+	id int4range NOT NULL,
+	valid_at int4range NOT NULL,
+	n int NOT NULL,
+	m int NOT NULL,
+	PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
+  INSERT INTO fpo_stale VALUES ('[1,2)', '[0,10)', 0, 0);
+
   -- Lets a session pause in the middle of a statement: if fpo.wait is on, the
   -- trigger waits for advisory lock 42, which session s4 holds.
   CREATE FUNCTION fpo_wait_trig() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -156,13 +235,18 @@ setup
 	RETURN NEW;
   END;
   $$;
+
+  CREATE TRIGGER fpo_stale_wait BEFORE UPDATE ON fpo_stale
+	FOR EACH ROW EXECUTE FUNCTION fpo_wait_trig();
 }
 
 teardown
 {
   DROP TABLE products, fpo_lockall_delete_gap, products_nopk, fpo_rates,
-	fpo_parts, fpo_inh, fpo_inh_child, fpo_multi, fpo_deferrable;
-  DROP FUNCTION fpo_noop_trig(), fpo_wait_trig();
+	fpo_parts, fpo_inh, fpo_inh_child, fpo_multi, fpo_deferrable,
+	fpo_k, fpo_gen, fpo_rp, fpo_own, fpo_tk, fpo_j, fpo_adj, fpo_stale;
+  DROP FUNCTION fpo_noop_trig(), fpo_wait_trig(), fpo_own_trig(),
+	fpo_tk_trig();
 }
 
 session s1
@@ -271,6 +355,42 @@ step s1trigwait {
   FOR EACH ROW EXECUTE FUNCTION fpo_wait_trig();
 }
 step s1wait	{ SET LOCAL fpo.wait = on; }
+
+step s1updk {
+  UPDATE fpo_k FOR PORTION OF valid_at FROM 1 TO 10
+  SET n = n + 1 WHERE tag = 'a';
+}
+step s1delk {
+  DELETE FROM fpo_k FOR PORTION OF valid_at FROM 1 TO 10 WHERE tag = 'a';
+}
+step s1qk	{ SELECT * FROM fpo_k ORDER BY id, valid_at; }
+step s1updgen {
+  UPDATE fpo_gen FOR PORTION OF valid_at FROM 70 TO 80 SET n = n + 1;
+}
+step s1qgen	{ SELECT * FROM fpo_gen ORDER BY id, valid_at; }
+step s1updrp {
+  UPDATE fpo_rp FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1;
+}
+step s1qrp	{ SELECT tableoid::regclass, * FROM fpo_rp ORDER BY id, valid_at; }
+step s1updown {
+  UPDATE fpo_own FOR PORTION OF valid_at FROM 10 TO 90 SET n = n + 1;
+}
+step s1qown	{ SELECT * FROM fpo_own ORDER BY id, valid_at; }
+step s1updtk {
+  UPDATE fpo_tk FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1;
+}
+step s1qtk	{ SELECT * FROM fpo_tk ORDER BY id, valid_at; }
+step s1updj {
+  UPDATE fpo_j FOR PORTION OF valid_at FROM 0 TO 100
+  SET n = n + a.x FROM fpo_adj a WHERE fpo_j.valid_at && a.r
+  RETURNING fpo_j.valid_at, fpo_j.n;
+}
+step s1qj	{ SELECT * FROM fpo_j ORDER BY id, valid_at; }
+step s1updstale {
+  UPDATE fpo_stale FOR PORTION OF valid_at FROM 2 TO 8
+  SET n = n + 1 WHERE m = 0;
+}
+step s1qstale	{ SELECT * FROM fpo_stale ORDER BY id, valid_at; }
 
 session s2
 setup		{ SET datestyle TO ISO, YMD; }
@@ -416,6 +536,31 @@ step s2updgap {
   RETURNING *;
 }
 
+step s2splitk {
+  UPDATE fpo_k FOR PORTION OF valid_at FROM 3 TO 5 SET n = n + 10;
+}
+step s2renamek	{ UPDATE fpo_k SET id = '[2,3)' WHERE id = '[1,2)'; }
+step s2updgen {
+  UPDATE fpo_gen FOR PORTION OF valid_at FROM 10 TO 60 SET n = n + 10;
+}
+step s2updrp {
+  UPDATE fpo_rp FOR PORTION OF valid_at FROM 1 TO 6 SET n = n + 10;
+}
+step s2updown {
+  UPDATE fpo_own FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10
+  WHERE id = '[1,2)';
+}
+step s2updtk {
+  UPDATE fpo_tk FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+}
+step s2updj {
+  UPDATE fpo_j FOR PORTION OF valid_at FROM 30 TO 60 SET n = n + 10;
+}
+step s2updstale {
+  UPDATE fpo_stale FOR PORTION OF valid_at FROM 0 TO 5 SET n = 7;
+  UPDATE fpo_stale SET m = 9 WHERE valid_at = '[5,10)';
+}
+
 session s3
 setup		{ SET datestyle TO ISO, YMD; }
 step s3rc	{ BEGIN ISOLATION LEVEL READ COMMITTED; }
@@ -440,6 +585,9 @@ step s3delleft {
   DELETE FROM products
   WHERE id = '[1,2)' AND valid_at = '[2020-01-01,2025-03-01)';
 }
+
+step s3lockown	{ SELECT * FROM fpo_own WHERE id = '[2,3)' FOR UPDATE; }
+step s3fixstale	{ UPDATE fpo_stale SET m = 0 WHERE valid_at = '[5,10)'; }
 
 session s4
 setup		{ SET datestyle TO ISO, YMD; }
@@ -1023,22 +1171,19 @@ permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3upd20
 permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4unlock s1c s1q
 
 # s3 deletes the first leftover, and s4 inserts new history in its place and
-# commits before s1 looks.  That is the entity's history in s1's target now,
-# so s1 updates it.
+# commits before s1 looks.  Neither s2 nor s3 wrote that row, so s1 leaves it
+# alone, as any READ COMMITTED UPDATE leaves alone a concurrent delete
+# followed by an insert.
 permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4insN s4unlock s1c s1q
 
-# The same, but s4 is still in progress when s1 looks.  s1 waits for it, then
-# updates the new history.
+# The same, but s4 is still in progress when s1 looks.  s1 doesn't wait for it.
 permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4rc s4insN s4unlock s4c s1c s1q
 
 # The mixed case.  s1 finds nothing where the first leftover was, then waits
 # for s4's update of the second leftover.  s4 also inserts new history where
-# the first leftover was, after s1 looked there.  s1 follows s4's update but
-# not its insert, as any READ COMMITTED UPDATE that follows a concurrent update
-# misses that transaction's inserts.  That is the extent of the guarantee: a
-# statement changes the history it reaches, as it is when it gets there, and
-# history added somewhere it has already looked is left alone, as with any
-# concurrent insert.
+# the first leftover was.  s1 follows s4's update but not its insert, as any
+# READ COMMITTED UPDATE that follows a concurrent update misses that
+# transaction's inserts.
 permutation s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4rc s4updL2 s4unlock s4insN s4c s1c s1q
 
 # An ordinary UPDATE that only shrinks the range moves no history into another
@@ -1077,3 +1222,41 @@ permutation s1rc s2rc s2replacemulti s1updmulti s2c s1c s1qmulti
 # A deferrable primary key can let rows overlap until commit, so s1 can't
 # rely on it to find the leftovers and still raises.
 permutation s1rc s2rc s2upd2027defer s1upddefer s2c s1c s1qdefer
+
+# ########################################
+# What the concurrent transaction wrote
+# ########################################
+
+# s2 splits the row, then gives all of the entity's rows a new key.  s1
+# follows the leftovers to their new key, as it follows the row it found.
+permutation s1rc s2rc s2splitk s2renamek s1updk s2c s1c s1qk
+permutation s1rc s2rc s2splitk s2renamek s1delk s2c s1c s1qk
+
+# A generated key column could give a leftover a different key from the row
+# it came from, so the key can't be used to find leftovers, and s1 raises.
+permutation s1rc s2rc s2updgen s1updgen s2c s1c s1qgen
+
+# Partitioned on the range column, s2's leftover goes to the other partition,
+# where the first partition's own key can't find it.  Only a key on the
+# partitioned table keeps an entity in one partition, so s1 raises.
+permutation s1rc s2rc s2updrp s1updrp s2c s1c s1qrp
+
+# s1 waits on entity 2 while s2 splits entity 1.  When s1 updates entity 2,
+# its trigger changes one of entity 1's new leftovers.  When s1 then follows
+# that leftover, it reaches the version its own trigger wrote, and raises as
+# an UPDATE does on reaching a row its trigger changed.
+permutation s1rc s3rc s3lockown s1updown s2rc s2updown s2c s3c s1c s1qown
+
+# s2's leftover gets a new key from a trigger, so s1 doesn't find it, and
+# leaves it alone.  Run after s2, s1 would update it.
+permutation s1rc s2rc s2updtk s1updtk s2c s1c s1qtk
+
+# Each of s1's join partners re-checks the rows s2's split moved history into.
+# The first one to match changes a row, as when an UPDATE follows a single
+# concurrent update.
+permutation s1rc s2rc s2updj s1updj s2c s1c s1qj
+
+# s2 sets its leftover's m to 9, which s1's WHERE clause rejects, and s3 sets
+# it back to 0 while s1 waits in its trigger on the narrowed row.  s1 follows
+# the leftover's latest version, not the one it found, and updates it.
+permutation s4lock s1rc s1wait s2rc s2updstale s1updstale s2c s3fixstale s4unlock s1c s1qstale

@@ -3489,6 +3489,19 @@ GetTupleForTrigger(EState *estate,
 							 errdetail_temporal_leftovers(relinfo),
 							 errhint("Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.")));
 
+				/*
+				 * For FOR PORTION OF, history a concurrent change moved out
+				 * of the row must still be checked against this subplan row.
+				 * See the TM_SelfModified case after table_tuple_lock() in
+				 * ExecDelete().
+				 */
+				if (relinfo->ri_forPortionOf &&
+					OidIsValid(relinfo->ri_forPortionOf->fp_pkIndex))
+					ExecForPortionOfCollectHolders(estate, relinfo,
+												   ExecForPortionOfOldRange(relinfo,
+																			&origtid),
+												   NULL);
+
 				/* treat it as deleted; do not process */
 				return false;
 

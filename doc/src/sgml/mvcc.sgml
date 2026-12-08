@@ -433,35 +433,38 @@
     updated row does not lead to.  When the table's primary key has a
     <literal>WITHOUT OVERLAPS</literal> column and it is the
     <literal>FOR PORTION OF</literal> column, the command follows that
-    history: it finds the rows that now hold the part of the history it
-    targets, waiting for any transaction still inserting or deleting them,
-    and updates or deletes each one as though it were an updated version of
-    the row it found, checking the <literal>WHERE</literal> condition again.
-    These rows fire triggers, appear in <literal>RETURNING</literal>, and
-    count towards the command's row count.  If a concurrently deleted row's
-    history was not saved in leftovers, the row is skipped as usual.
+    history: through the key it finds the rows that the transactions that
+    changed the history wrote in place of the part it targets, and updates or
+    deletes each one as though it were an updated version of the row it found,
+    locking its latest version and checking the <literal>WHERE</literal>
+    condition again.  These rows fire triggers, appear in
+    <literal>RETURNING</literal>, and count towards the command's row count.
+    If a concurrently deleted row's history was not saved in leftovers, the row
+    is skipped as usual.
    </para>
 
    <para>
-    Such a command changes each entity's history as it is when the command
-    reaches it.  History that another transaction adds afterwards, in a part
-    of the period the command has already looked at, is not affected, just as
-    an ordinary <command>UPDATE</command> does not affect rows inserted
-    concurrently.  So if one transaction both inserts history and updates a
-    row that the command reaches later, the command sees the update but not
-    the insert.  Following history also means locking rows the command's own
-    scan never found, which can lead to deadlocks a client would not expect.
+    Only rows written by a transaction that changed or deleted part of the
+    targeted history are followed.  A row another transaction inserted
+    concurrently is not affected, just as an ordinary <command>UPDATE</command>
+    does not affect rows inserted concurrently.  Following history also means
+    locking rows the command's own scan never found, which can lead to
+    deadlocks a client would not expect.
    </para>
 
    <para>
-    Without such a key, including when the key is
-    <literal>DEFERRABLE</literal>, the command cannot find the leftovers.  A
-    <literal>FOR PORTION OF</literal> command that finds part of its target
-    moved by a concurrent change, or its row concurrently deleted, then raises
-    a serialization failure, and the transaction can be retried.  The
-    Repeatable Read and Serializable levels are not affected by any of this:
-    they raise a serialization failure as soon as a command reaches a
-    concurrently changed row, with or without <literal>FOR PORTION OF</literal>.
+    Without such a key the command cannot find the leftovers dependably.  That
+    includes a key that is <literal>DEFERRABLE</literal> or has a generated
+    column, and the key of a partition whose partitioned table has no such key
+    of its own.  A <literal>FOR PORTION OF</literal> command that finds part of
+    its target moved by a concurrent change, or its row concurrently deleted,
+    then raises a serialization failure, and the transaction can be retried.
+    A <literal>BEFORE INSERT</literal> trigger that gives a leftover a
+    different key also puts it out of reach, and the history it holds is then
+    not followed.  The Repeatable Read and Serializable levels are not affected
+    by any of this: they raise a serialization failure as soon as a command
+    reaches a concurrently changed row, with or without
+    <literal>FOR PORTION OF</literal>.
    </para>
 
    <para>

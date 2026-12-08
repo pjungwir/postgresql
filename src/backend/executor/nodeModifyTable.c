@@ -58,6 +58,7 @@
 #include "access/tableam.h"
 #include "access/tupconvert.h"
 #include "access/xact.h"
+#include "catalog/pg_am_d.h"
 #include "commands/trigger.h"
 #include "executor/execPartition.h"
 #include "executor/executor.h"
@@ -71,6 +72,7 @@
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "storage/lmgr.h"
+#include "storage/procarray.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
@@ -179,11 +181,12 @@ static void ExecForPortionOfCheckSplit(ResultRelInfo *resultRelInfo,
 static List *ExecForPortionOfLostHistory(ResultRelInfo *resultRelInfo,
 										 Datum oldRange,
 										 TupleTableSlot *newSlot);
-static List *ExecForPortionOfFindHolders(EState *estate,
-										 ResultRelInfo *resultRelInfo,
+static List *ExecForPortionOfFindHolders(ResultRelInfo *resultRelInfo,
 										 TupleTableSlot *oldSlot,
 										 List *lost);
 pg_noreturn static void ExecForPortionOfConcurrentDelete(void);
+static void ExecForPortionOfLogHolder(ResultRelInfo *resultRelInfo,
+									  ItemPointer tupleid);
 static void ExecForPortionOfLeftovers(ModifyTableContext *context,
 									  EState *estate,
 									  ResultRelInfo *resultRelInfo,
@@ -1608,23 +1611,37 @@ ExecForPortionOfLostHistory(ResultRelInfo *resultRelInfo,
 /* ----------------------------------------------------------------
  *		ExecForPortionOfPKIndex
  *
- *		Return the OID of rel's primary key if it is temporal and its
- *		WITHOUT OVERLAPS column is rangeAttno, else InvalidOid.
+ *		Return the OID of rel's primary key if it can find the rows a
+ *		concurrent FOR PORTION OF change moved history into, else
+ *		InvalidOid.
  *
- *		Such a key lets us find the rows that hold an entity's history
- *		during a given period with one index scan.  A deferrable key is no
- *		use, because it can let an entity's rows overlap until commit.
+ *		The key must be temporal, with rangeAttno as its WITHOUT OVERLAPS
+ *		column, so that one index scan finds an entity's rows during a
+ *		period.  It must not be deferrable, since a deferrable key can let
+ *		an entity's rows overlap until commit.  None of its other columns
+ *		may be generated, because a generated column could give a leftover
+ *		a different key from the row it came from.  We read transaction
+ *		IDs from tuple headers, so the table must be a heap.
+ *
+ *		A partitioned table qualifies on the same terms.  Its key matters
+ *		only as a gate for its partitions; see ExecInitForPortionOf().
  * ----------------------------------------------------------------
  */
 static Oid
 ExecForPortionOfPKIndex(Relation rel, AttrNumber rangeAttno)
 {
+	TupleDesc	tupdesc = RelationGetDescr(rel);
 	Oid			indexOid;
 	Relation	indexRel;
 	bool		usable;
 	int			nkeys;
 
-	if (rel->rd_rel->relkind != RELKIND_RELATION)
+	if (rel->rd_rel->relkind == RELKIND_RELATION)
+	{
+		if (rel->rd_rel->relam != HEAP_TABLE_AM_OID)
+			return InvalidOid;
+	}
+	else if (rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
 		return InvalidOid;
 
 	indexOid = RelationGetPrimaryKeyIndex(rel, false);
@@ -1635,45 +1652,109 @@ ExecForPortionOfPKIndex(Relation rel, AttrNumber rangeAttno)
 	nkeys = IndexRelationGetNumberOfKeyAttributes(indexRel);
 	usable = indexRel->rd_index->indisexclusion &&
 		indexRel->rd_index->indkey.values[nkeys - 1] == rangeAttno;
+	for (int i = 0; usable && i < nkeys - 1; i++)
+	{
+		AttrNumber	attno = indexRel->rd_index->indkey.values[i];
+
+		if (TupleDescAttr(tupdesc, attno - 1)->attgenerated)
+			usable = false;
+	}
 	index_close(indexRel, NoLock);
 
 	return usable ? indexOid : InvalidOid;
 }
 
+/*
+ * A row version found by ExecForPortionOfFindHolders().
+ */
+typedef struct ForPortionOfVersion
+{
+	ItemPointerData tid;		/* hash key */
+	TransactionId xmin;
+	TransactionId updater;		/* committed updater or deleter, or
+								 * InvalidTransactionId */
+	bool		written;		/* written in place of our row's history? */
+}			ForPortionOfVersion;
+
+/*
+ * Return the ID of the transaction that updated or deleted the heap tuple in
+ * slot, if it has committed and isn't ours, else InvalidTransactionId.
+ */
+static TransactionId
+ExecForPortionOfCommittedUpdater(TupleTableSlot *slot)
+{
+	HeapTuple	tuple;
+	bool		shouldFree;
+	TransactionId xid = InvalidTransactionId;
+
+	tuple = ExecFetchSlotHeapTuple(slot, false, &shouldFree);
+	if (!(tuple->t_data->t_infomask & HEAP_XMAX_INVALID) &&
+		!HEAP_XMAX_IS_LOCKED_ONLY(tuple->t_data->t_infomask))
+		xid = HeapTupleHeaderGetUpdateXid(tuple->t_data);
+	if (shouldFree)
+		heap_freetuple(tuple);
+
+	if (!TransactionIdIsValid(xid) ||
+		TransactionIdIsCurrentTransactionId(xid) ||
+		TransactionIdIsInProgress(xid) ||
+		!TransactionIdDidCommit(xid))
+		return InvalidTransactionId;
+	return xid;
+}
+
 /* ----------------------------------------------------------------
  *		ExecForPortionOfFindHolders
  *
- *		Find the rows that now hold history a concurrent transaction moved
- *		out of the row we were changing.
+ *		Find the rows that took over history a concurrent transaction
+ *		moved out of the row we were changing.
  *
  *		oldSlot holds the row as this statement first found it, and lost
  *		lists the history that has left it: what
  *		ExecForPortionOfLostHistory() returned, or the row's whole range if
- *		it was deleted.  We return the TIDs of rows with the same primary
- *		key whose range overlaps the part of a lost piece within our
- *		target.  Because the key is WITHOUT OVERLAPS, those rows hold
- *		exactly the entity's history in that period.
+ *		it was deleted.  We follow only what the transactions that changed
+ *		that history wrote in its place, as EvalPlanQual() follows only a
+ *		row's own successors.  That is chiefly the leftovers of a FOR
+ *		PORTION OF update or delete, which are inserted as new rows and so
+ *		are not on the row's update chain.  History another transaction
+ *		inserted in the meantime is left alone, like any concurrent insert.
  *
- *		The search uses a dirty snapshot, as
- *		check_exclusion_or_unique_constraint() does, so that it sees rows
- *		inserted or deleted by transactions still in progress.  We wait for
- *		those and search again, so that what we return is committed (or our
- *		own).  We skip rows our statement's snapshot can see, since the
- *		main scan reaches those by itself, and rows our own transaction
- *		wrote after that snapshot was taken, which are this statement's own
- *		new versions and leftovers.
+ *		So we read every version of the entity's rows during the lost
+ *		history, live or dead, from the primary key.  Starting with the
+ *		transaction that changed our row, a version inserted by a
+ *		transaction that changed the history was written in its place, and
+ *		whoever changed that version in turn changed the history too.  We
+ *		return the TIDs of all such versions.  The caller locks the latest
+ *		version of each one before changing it, which reaches rows that
+ *		have since been updated, even to another key, and so we need not
+ *		find the latest versions here.
  *
- *		Returns NIL if the table has no usable primary key.
+ *		Only committed transactions count.  A version inserted by a
+ *		transaction still in progress cannot be part of the history yet,
+ *		and one being changed by a transaction still in progress is waited
+ *		for when the caller locks it.  Our own transaction never counts,
+ *		since the main scan and EvalPlanQual() handle what we write.
+ *
+ *		Every version we return was inserted after our snapshot was taken,
+ *		since the transaction that changed our row committed after that.
+ *		Versions the snapshot sees, including the original row, are never
+ *		returned.
+ *
+ *		The result is allocated in the caller's memory context.  Returns
+ *		NIL if the table has no usable primary key.
  * ----------------------------------------------------------------
  */
 static List *
-ExecForPortionOfFindHolders(EState *estate,
-							ResultRelInfo *resultRelInfo,
+ExecForPortionOfFindHolders(ResultRelInfo *resultRelInfo,
 							TupleTableSlot *oldSlot,
 							List *lost)
 {
 	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
 	Relation	rel = resultRelInfo->ri_RelationDesc;
+	MemoryContext searchcxt;
+	MemoryContext oldcxt;
+	List	   *result = NIL;
+	TransactionId firstUpdater;
+	List	   *updaters;
 	Relation	indexRel;
 	Oid		   *ops;
 	Oid		   *procs;
@@ -1681,15 +1762,27 @@ ExecForPortionOfFindHolders(EState *estate,
 	Oid		   *collations;
 	int			nkeys;
 	int			rangeKey;
-	Datum		keyValues[INDEX_MAX_KEYS];
 	ScanKeyData scankeys[INDEX_MAX_KEYS];
-	SnapshotData DirtySnapshot;
-	SnapshotData ownSnapshot;
 	TupleTableSlot *slot;
-	List	   *result;
+	HASHCTL		hashctl;
+	HTAB	   *versions;
+	HASH_SEQ_STATUS status;
+	ForPortionOfVersion *version;
+	bool		changed;
 
 	if (!OidIsValid(fpoState->fp_pkIndex) || lost == NIL)
 		return NIL;
+
+	/* Without a committed updater, nothing was written in its place. */
+	firstUpdater = ExecForPortionOfCommittedUpdater(oldSlot);
+	if (!TransactionIdIsValid(firstUpdater))
+		return NIL;
+
+	/* Everything else here is scratch. */
+	searchcxt = AllocSetContextCreate(CurrentMemoryContext,
+									  "FOR PORTION OF holder search",
+									  ALLOCSET_DEFAULT_SIZES);
+	oldcxt = MemoryContextSwitchTo(searchcxt);
 
 	indexRel = index_open(fpoState->fp_pkIndex, AccessShareLock);
 	RelationGetExclusionInfo(indexRel, &ops, &procs, &strats);
@@ -1701,28 +1794,23 @@ ExecForPortionOfFindHolders(EState *estate,
 	for (int i = 0; i < nkeys; i++)
 	{
 		bool		isnull;
+		Datum		value;
 
-		keyValues[i] = slot_getattr(oldSlot,
-									indexRel->rd_index->indkey.values[i],
-									&isnull);
+		value = slot_getattr(oldSlot, indexRel->rd_index->indkey.values[i],
+							 &isnull);
 		Assert(!isnull);
 		ScanKeyEntryInitialize(&scankeys[i], 0, i + 1, strats[i], InvalidOid,
-							   collations[i], procs[i], keyValues[i]);
+							   collations[i], procs[i], value);
 	}
 
-	InitDirtySnapshot(DirtySnapshot);
-
-	/*
-	 * A copy of our snapshot that also sees everything our transaction has
-	 * done since, so we can tell our own new rows from other transactions'.
-	 */
-	ownSnapshot = *estate->es_snapshot;
-	ownSnapshot.curcid = InvalidCommandId;
+	hashctl.keysize = sizeof(ItemPointerData);
+	hashctl.entrysize = sizeof(ForPortionOfVersion);
+	hashctl.hcxt = searchcxt;
+	versions = hash_create("FOR PORTION OF row versions", 64, &hashctl,
+						   HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
 
 	slot = table_slot_create(rel, NULL);
 
-retry:
-	result = NIL;
 	foreach_ptr(void, piece, lost)
 	{
 		IndexScanDesc scan;
@@ -1735,14 +1823,14 @@ retry:
 		scankeys[rangeKey].sk_argument =
 			FunctionCall2(fpoState->fp_intersectInfo,
 						  PointerGetDatum(piece), fpoState->fp_targetRange);
-		scan = index_beginscan(rel, indexRel, false, &DirtySnapshot, NULL,
+		scan = index_beginscan(rel, indexRel, false, SnapshotAny, NULL,
 							   nkeys, 0, SO_NONE);
 		index_rescan(scan, scankeys, nkeys, NULL, 0);
 
 		while (table_index_getnext_slot(scan, ForwardScanDirection, slot))
 		{
-			TransactionId xwait;
 			bool		matches = true;
+			bool		found;
 			bool		isnull;
 
 			/* GiST may return false positives, so check each key ourselves. */
@@ -1760,47 +1848,15 @@ retry:
 			if (!matches)
 				continue;
 
-			if (table_tuple_satisfies_snapshot(rel, slot, estate->es_snapshot))
+			/* A version can overlap more than one lost piece. */
+			version = hash_search(versions, &slot->tts_tid, HASH_ENTER, &found);
+			if (found)
 				continue;
-
-			/*
-			 * Wait for an in-progress inserter or deleter, then start over.
-			 * Restarting the whole search is simplest, and this is rare.
-			 */
-			xwait = TransactionIdIsValid(DirtySnapshot.xmin) ?
-				DirtySnapshot.xmin : DirtySnapshot.xmax;
-			if (TransactionIdIsValid(xwait))
-			{
-				index_endscan(scan);
-				if (DirtySnapshot.speculativeToken)
-					SpeculativeInsertionWait(DirtySnapshot.xmin,
-											 DirtySnapshot.speculativeToken);
-				else
-					XactLockTableWait(xwait, rel, &slot->tts_tid,
-									  XLTW_FetchUpdated);
-				list_free_deep(result);
-				goto retry;
-			}
-
-			if (table_tuple_satisfies_snapshot(rel, slot, &ownSnapshot))
-				continue;
-
-			/* A row can overlap more than one lost piece. */
-			foreach_ptr(ItemPointerData, seen, result)
-			{
-				if (ItemPointerEquals(seen, &slot->tts_tid))
-				{
-					matches = false;
-					break;
-				}
-			}
-			if (matches)
-			{
-				ItemPointer tid = palloc_object(ItemPointerData);
-
-				ItemPointerCopy(&slot->tts_tid, tid);
-				result = lappend(result, tid);
-			}
+			version->xmin = DatumGetTransactionId(slot_getsysattr(slot,
+																  MinTransactionIdAttributeNumber,
+																  &isnull));
+			version->updater = ExecForPortionOfCommittedUpdater(slot);
+			version->written = false;
 		}
 
 		index_endscan(scan);
@@ -1809,46 +1865,46 @@ retry:
 	ExecDropSingleTupleTableSlot(slot);
 	index_close(indexRel, NoLock);
 
-	return result;
-}
-
-/* ----------------------------------------------------------------
- *		ExecForPortionOfLogHolders
- *
- *		At DEBUG1, list the rows ExecForPortionOfFindHolders() found, by
- *		their range, so tests can see the search on its own.
- * ----------------------------------------------------------------
- */
-static void
-ExecForPortionOfLogHolders(ResultRelInfo *resultRelInfo, List *holders)
-{
-	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
-	Relation	rel = resultRelInfo->ri_RelationDesc;
-	Form_pg_attribute att;
-	Oid			typoutput;
-	bool		typisvarlena;
-	TupleTableSlot *slot;
-
-	if (holders == NIL || !message_level_is_interesting(DEBUG1))
-		return;
-
-	att = TupleDescAttr(RelationGetDescr(rel), fpoState->fp_rangeAttno - 1);
-	getTypeOutputInfo(att->atttypid, &typoutput, &typisvarlena);
-	slot = table_slot_create(rel, NULL);
-
-	foreach_ptr(ItemPointerData, tid, holders)
+	/*
+	 * Mark the versions the history's updaters wrote, adding their own
+	 * updaters as we go, until nothing changes.  Each pass follows the
+	 * history one transaction further, so the passes are few.
+	 */
+	updaters = list_make1_xid(firstUpdater);
+	do
 	{
-		Datum		range;
-		bool		isnull;
+		changed = false;
+		hash_seq_init(&status, versions);
+		while ((version = hash_seq_search(&status)) != NULL)
+		{
+			if (version->written ||
+				!list_member_xid(updaters, version->xmin))
+				continue;
+			version->written = true;
+			changed = true;
+			if (TransactionIdIsValid(version->updater) &&
+				!list_member_xid(updaters, version->updater))
+				updaters = lappend_xid(updaters, version->updater);
+		}
+	} while (changed);
 
-		if (!table_tuple_fetch_row_version(rel, tid, SnapshotAny, slot))
-			elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
-		range = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
-		elog(DEBUG1, "FOR PORTION OF history moved to the row with %s %s",
-			 NameStr(att->attname), OidOutputFunctionCall(typoutput, range));
+	MemoryContextSwitchTo(oldcxt);
+
+	hash_seq_init(&status, versions);
+	while ((version = hash_seq_search(&status)) != NULL)
+	{
+		if (version->written)
+		{
+			ItemPointer tid = palloc_object(ItemPointerData);
+
+			ItemPointerCopy(&version->tid, tid);
+			result = lappend(result, tid);
+		}
 	}
 
-	ExecDropSingleTupleTableSlot(slot);
+	MemoryContextDelete(searchcxt);
+
+	return result;
 }
 
 /* ----------------------------------------------------------------
@@ -1859,7 +1915,8 @@ ExecForPortionOfLogHolders(ResultRelInfo *resultRelInfo, List *holders)
  *
  *		oldRange is the range the row had when we chose it (still in
  *		fp_existing), and newSlot holds its latest version, or is NULL if
- *		the row was deleted.  If part of our target has gone, we find the
+ *		the row was deleted, or if its latest version is one this command
+ *		has already changed.  If part of our target has gone, we find the
  *		rows that now hold it and add them to fp_pendingHolders.  The
  *		ModifyTable node takes them from there (see
  *		ExecForPortionOfTakeHolders()) and hands each one to
@@ -1872,10 +1929,10 @@ ExecForPortionOfLogHolders(ResultRelInfo *resultRelInfo, List *holders)
  *		history too.  If there is none, it was a plain delete, and the
  *		caller skips the row as READ COMMITTED always has.
  *
- *		Without a temporal primary key on the range column we have no
- *		dependable way to find those rows, so we raise a serialization
- *		failure instead, as ExecForPortionOfCheckSplit() and
- *		ExecForPortionOfConcurrentDelete() explain.
+ *		Without a usable temporal primary key we have no dependable way to
+ *		find those rows, so we raise a serialization failure instead, as
+ *		ExecForPortionOfCheckSplit() and ExecForPortionOfConcurrentDelete()
+ *		explain.
  *
  *		This is called both here and from GetTupleForTrigger(), which does
  *		the locking when there is a BEFORE row trigger.
@@ -1907,13 +1964,13 @@ ExecForPortionOfCollectHolders(EState *estate,
 		lost = list_make1(DatumGetPointer(datumCopy(oldRange, false, -1)));
 	else
 		lost = ExecForPortionOfLostHistory(resultRelInfo, oldRange, newSlot);
-	holders = ExecForPortionOfFindHolders(estate, resultRelInfo,
-										  fpoState->fp_existing, lost);
-	ExecForPortionOfLogHolders(resultRelInfo, holders);
+	holders = ExecForPortionOfFindHolders(resultRelInfo, fpoState->fp_existing,
+										  lost);
 
 	fpoState->fp_pendingHolders = list_concat(fpoState->fp_pendingHolders,
 											  holders);
 
+	list_free(holders);
 	list_free_deep(lost);
 	MemoryContextSwitchTo(oldcxt);
 }
@@ -2677,6 +2734,19 @@ ldelete:
 										 errmsg("tuple to be deleted was already modified by an operation triggered by the current command"),
 										 errdetail_temporal_leftovers(resultRelInfo),
 										 errhint("Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.")));
+
+							/*
+							 * This command already changed the row, perhaps
+							 * through a different subplan row.  History the
+							 * concurrent change moved away must still be
+							 * checked against this one.
+							 */
+							if (forPortionOf &&
+								OidIsValid(resultRelInfo->ri_forPortionOf->fp_pkIndex))
+								ExecForPortionOfQueueHolders(context,
+															 resultRelInfo,
+															 oldRange,
+															 NULL);
 							return NULL;
 
 						case TM_Deleted:
@@ -3649,6 +3719,14 @@ redo_act:
 										 errmsg("tuple to be updated was already modified by an operation triggered by the current command"),
 										 errdetail_temporal_leftovers(resultRelInfo),
 										 errhint("Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.")));
+
+							/* See the same case in ExecDelete(). */
+							if (forPortionOf &&
+								OidIsValid(resultRelInfo->ri_forPortionOf->fp_pkIndex))
+								ExecForPortionOfQueueHolders(context,
+															 resultRelInfo,
+															 oldRange,
+															 NULL);
 							return NULL;
 
 						default:
@@ -3696,17 +3774,57 @@ redo_act:
 }
 
 /* ----------------------------------------------------------------
+ *		ExecForPortionOfLogHolder
+ *
+ *		At DEBUG1, report a row ExecForPortionOfFollow() is about to change
+ *		by its range, so tests can see the following on its own.  We report
+ *		it only once EvalPlanQual() has accepted it, so that row-level
+ *		security hides it as it hides any other row.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecForPortionOfLogHolder(ResultRelInfo *resultRelInfo, ItemPointer tupleid)
+{
+	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
+	TupleTableSlot *slot = fpoState->fp_existing;
+	Form_pg_attribute att;
+	Oid			typoutput;
+	bool		typisvarlena;
+	Datum		range;
+	bool		isnull;
+
+	if (!message_level_is_interesting(DEBUG1))
+		return;
+
+	att = TupleDescAttr(RelationGetDescr(resultRelInfo->ri_RelationDesc),
+						fpoState->fp_rangeAttno - 1);
+	getTypeOutputInfo(att->atttypid, &typoutput, &typisvarlena);
+	if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc,
+									   tupleid, SnapshotAny, slot))
+		elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
+	range = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
+	elog(DEBUG1, "FOR PORTION OF history moved to the row with %s %s",
+		 NameStr(att->attname), OidOutputFunctionCall(typoutput, range));
+}
+
+/* ----------------------------------------------------------------
  *		ExecForPortionOfFollow
  *
  *		Update or delete a row found by ExecForPortionOfCollectHolders().
  *
- *		The row holds history that a concurrent FOR PORTION OF change moved
- *		out of a row this statement chose, so we treat it as a concurrent
- *		successor of that row: we re-evaluate the plan for it with
- *		EvalPlanQual(), which reuses the original subplan row's other
- *		relations, and update or delete it through ExecUpdate() or
- *		ExecDelete() if it still qualifies.  If it has itself been split
- *		since we found it, they queue its successors in turn.
+ *		The row holds history that a concurrent change moved out of a row
+ *		this statement chose, so we treat it as a concurrent successor of
+ *		that row, as the TM_Updated cases in ExecUpdate() and ExecDelete()
+ *		treat a row's own successors: we lock its latest version, re-evaluate
+ *		the plan for that version with EvalPlanQual(), which reuses the
+ *		original subplan row's other relations, and update or delete it
+ *		through ExecUpdate() or ExecDelete() if it still qualifies.  If the
+ *		row has been changed again since it was written, we follow that
+ *		change's history in turn.
+ *
+ *		Each version is handled at most once for each subplan row, since
+ *		the searches for different lost pieces, and for a row and its
+ *		successors, can find the same rows.
  *
  *		Returns a RETURNING slot, or NULL.
  * ----------------------------------------------------------------
@@ -3717,31 +3835,116 @@ ExecForPortionOfFollow(ModifyTableContext *context,
 					   ItemPointer holder,
 					   bool canSetTag)
 {
+	ModifyTableState *mtstate = context->mtstate;
+	EState	   *estate = context->estate;
 	Relation	rel = resultRelInfo->ri_RelationDesc;
+	ItemPointerData start = *holder;
 	ItemPointerData tupleid = *holder;
+	LockTupleMode lockmode;
+	TM_Result	result;
+	TM_FailureData tmfd;
 	TupleTableSlot *inputslot;
 	TupleTableSlot *epqslot;
 	TupleTableSlot *oldSlot;
 	TupleTableSlot *slot;
+	bool		found;
+
+	if (mtstate->mt_forPortionOfFollowed == NULL)
+	{
+		HASHCTL		hashctl;
+
+		hashctl.keysize = sizeof(ItemPointerData);
+		hashctl.entrysize = sizeof(ItemPointerData);
+		hashctl.hcxt = estate->es_query_cxt;
+		mtstate->mt_forPortionOfFollowed =
+			hash_create("FOR PORTION OF followed rows", 64, &hashctl,
+						HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+	}
+	hash_search(mtstate->mt_forPortionOfFollowed, &start, HASH_ENTER, &found);
+	if (found)
+		return NULL;
+
+	if (mtstate->operation == CMD_DELETE)
+		lockmode = LockTupleExclusive;
+	else
+		lockmode = ExecUpdateLockMode(estate, resultRelInfo);
 
 	EvalPlanQualBegin(context->epqstate);
 	inputslot = EvalPlanQualSlot(context->epqstate, rel,
 								 resultRelInfo->ri_RangeTableIndex);
-	if (!table_tuple_fetch_row_version(rel, &tupleid, SnapshotAny, inputslot))
-		elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
+	result = table_tuple_lock(rel, &tupleid, estate->es_snapshot, inputslot,
+							  estate->es_output_cid, lockmode, LockWaitBlock,
+							  TUPLE_LOCK_FLAG_FIND_LAST_VERSION, &tmfd);
+
+	switch (result)
+	{
+		case TM_Ok:
+			break;
+
+		case TM_SelfModified:
+
+			/*
+			 * We reached a version our own transaction wrote.  If this
+			 * command wrote it, we have already changed the row.  If a later
+			 * command did, it was triggered by this one, and we refuse to
+			 * proceed for the reasons ExecUpdate() gives.
+			 */
+			if (tmfd.cmax != estate->es_output_cid)
+				ereport(ERROR,
+						(errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
+						 mtstate->operation == CMD_DELETE ?
+						 errmsg("tuple to be deleted was already modified by an operation triggered by the current command") :
+						 errmsg("tuple to be updated was already modified by an operation triggered by the current command"),
+						 errdetail_temporal_leftovers(resultRelInfo),
+						 errhint("Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.")));
+			return NULL;
+
+		case TM_Deleted:
+
+			/*
+			 * Follow whatever its deleter left behind.  We cannot trust tid
+			 * to name the deleted version, so search from the one we found.
+			 */
+			ExecForPortionOfQueueHolders(context, resultRelInfo,
+										 ExecForPortionOfOldRange(resultRelInfo,
+																  &start),
+										 NULL);
+			return NULL;
+
+		default:
+			/* see table_tuple_lock call in ExecDelete() */
+			elog(ERROR, "unexpected table_tuple_lock status: %u", result);
+			return NULL;
+	}
+
+	if (tmfd.traversed)
+	{
+		hash_search(mtstate->mt_forPortionOfFollowed, &tupleid, HASH_ENTER,
+					&found);
+		if (found)
+			return NULL;
+
+		/* The changes since may have moved history out of the row too. */
+		ExecForPortionOfQueueHolders(context, resultRelInfo,
+									 ExecForPortionOfOldRange(resultRelInfo,
+															  &start),
+									 inputslot);
+	}
 
 	epqslot = EvalPlanQual(context->epqstate, rel,
 						   resultRelInfo->ri_RangeTableIndex, inputslot);
 	if (TupIsNull(epqslot))
 		return NULL;
 
-	if (context->mtstate->operation == CMD_DELETE)
+	ExecForPortionOfLogHolder(resultRelInfo, &tupleid);
+
+	if (mtstate->operation == CMD_DELETE)
 		return ExecDelete(context, resultRelInfo, &tupleid, NULL,
 						  true, false, canSetTag, NULL, NULL, NULL);
 
-	Assert(context->mtstate->operation == CMD_UPDATE);
+	Assert(mtstate->operation == CMD_UPDATE);
 	if (unlikely(!resultRelInfo->ri_projectNewInfoValid))
-		ExecInitUpdateProjection(context->mtstate, resultRelInfo);
+		ExecInitUpdateProjection(mtstate, resultRelInfo);
 
 	oldSlot = resultRelInfo->ri_oldTupleSlot;
 	if (!table_tuple_fetch_row_version(rel, &tupleid, SnapshotAny, oldSlot))
@@ -5549,6 +5752,13 @@ ExecModifyTable(PlanState *pstate)
 			continue;
 		}
 
+		/* The rows followed for the previous subplan row are done. */
+		if (node->mt_forPortionOfFollowed != NULL)
+		{
+			hash_destroy(node->mt_forPortionOfFollowed);
+			node->mt_forPortionOfFollowed = NULL;
+		}
+
 		/* Fetch the next row from subplan */
 		context.planSlot = ExecProcNode(subplanstate);
 		context.cpDeletedSlot = NULL;
@@ -6548,8 +6758,8 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 		}
 
 		/*
-		 * A partitioned table's rows are in its partitions, and each one gets
-		 * its own primary key in ExecInitForPortionOf().
+		 * A partitioned table's rows are in its partitions, which search
+		 * their own primary keys; see ExecInitForPortionOf().
 		 */
 		fpoState->fp_pkIndex =
 			ExecForPortionOfPKIndex(rootRelInfo->ri_RelationDesc,
@@ -6867,9 +7077,18 @@ ExecInitForPortionOf(ModifyTableState *mtstate, EState *estate,
 	else
 		leafState->fp_rangeAttno = fpoState->fp_rangeAttno;
 
-	leafState->fp_pkIndex =
-		ExecForPortionOfPKIndex(resultRelInfo->ri_RelationDesc,
-								leafState->fp_rangeAttno);
+	/*
+	 * Leftovers are routed through a partitioned root, so a partition's own
+	 * key covers them only if it comes from a key on the root, which keeps
+	 * the partition key among the key's equality columns.
+	 */
+	if (rootRelInfo->ri_RelationDesc->rd_rel->relkind == RELKIND_PARTITIONED_TABLE &&
+		!OidIsValid(fpoState->fp_pkIndex))
+		leafState->fp_pkIndex = InvalidOid;
+	else
+		leafState->fp_pkIndex =
+			ExecForPortionOfPKIndex(resultRelInfo->ri_RelationDesc,
+									leafState->fp_rangeAttno);
 
 	/*
 	 * For partitioned tables we must read the leftovers using the child

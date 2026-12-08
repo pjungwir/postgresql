@@ -5102,12 +5102,11 @@ step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2024-01-01,2025-01-01)|40.00
-[1,2)|[2025-01-01,2025-03-01)| 8.00
+[1,2)|[2024-01-01,2025-03-01)|40.00
 [1,2)|[2025-03-01,2025-04-01)| 8.00
 [1,2)|[2025-04-01,2026-01-01)| 8.00
 [1,2)|[2026-01-01,2030-01-01)| 5.00
-(5 rows)
+(4 rows)
 
 
 starting permutation: s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4rc s4insN s4unlock s4c s1c s1q
@@ -5151,18 +5150,17 @@ pg_advisory_unlock
 t                 
 (1 row)
 
-step s4c: COMMIT;
 step s1upd2025: <... completed>
+step s4c: COMMIT;
 step s1c: COMMIT;
 step s1q: SELECT * FROM products ORDER BY id, valid_at;
 id   |valid_at               |price
 -----+-----------------------+-----
-[1,2)|[2024-01-01,2025-01-01)|40.00
-[1,2)|[2025-01-01,2025-03-01)| 8.00
+[1,2)|[2024-01-01,2025-03-01)|40.00
 [1,2)|[2025-03-01,2025-04-01)| 8.00
 [1,2)|[2025-04-01,2026-01-01)| 8.00
 [1,2)|[2026-01-01,2030-01-01)| 5.00
-(5 rows)
+(4 rows)
 
 
 starting permutation: s4lock s1trigwait s1rc s1wait s2rc s2upd202503 s1upd2025 s2c s3delleft s4rc s4updL2 s4unlock s4insN s4c s1c s1q
@@ -5416,4 +5414,208 @@ id   |valid_at               |price
 [1,2)|[2027-01-01,2028-01-01)|10.00
 [1,2)|[2028-01-01,2030-01-01)| 5.00
 (3 rows)
+
+
+starting permutation: s1rc s2rc s2splitk s2renamek s1updk s2c s1c s1qk
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2splitk: 
+  UPDATE fpo_k FOR PORTION OF valid_at FROM 3 TO 5 SET n = n + 10;
+
+step s2renamek: UPDATE fpo_k SET id = '[2,3)' WHERE id = '[1,2)';
+step s1updk: 
+  UPDATE fpo_k FOR PORTION OF valid_at FROM 1 TO 10
+  SET n = n + 1 WHERE tag = 'a';
+ <waiting ...>
+step s2c: COMMIT;
+step s1updk: <... completed>
+step s1c: COMMIT;
+step s1qk: SELECT * FROM fpo_k ORDER BY id, valid_at;
+id   |valid_at| n|tag
+-----+--------+--+---
+[2,3)|[1,3)   | 1|a  
+[2,3)|[3,5)   |11|a  
+[2,3)|[5,10)  | 1|a  
+(3 rows)
+
+
+starting permutation: s1rc s2rc s2splitk s2renamek s1delk s2c s1c s1qk
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2splitk: 
+  UPDATE fpo_k FOR PORTION OF valid_at FROM 3 TO 5 SET n = n + 10;
+
+step s2renamek: UPDATE fpo_k SET id = '[2,3)' WHERE id = '[1,2)';
+step s1delk: 
+  DELETE FROM fpo_k FOR PORTION OF valid_at FROM 1 TO 10 WHERE tag = 'a';
+ <waiting ...>
+step s2c: COMMIT;
+step s1delk: <... completed>
+step s1c: COMMIT;
+step s1qk: SELECT * FROM fpo_k ORDER BY id, valid_at;
+id|valid_at|n|tag
+--+--------+-+---
+(0 rows)
+
+
+starting permutation: s1rc s2rc s2updgen s1updgen s2c s1c s1qgen
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updgen: 
+  UPDATE fpo_gen FOR PORTION OF valid_at FROM 10 TO 60 SET n = n + 10;
+
+step s1updgen: 
+  UPDATE fpo_gen FOR PORTION OF valid_at FROM 70 TO 80 SET n = n + 1;
+ <waiting ...>
+step s2c: COMMIT;
+step s1updgen: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s1c: COMMIT;
+step s1qgen: SELECT * FROM fpo_gen ORDER BY id, valid_at;
+id   |valid_at| n|half 
+-----+--------+--+-----
+[1,2)|[10,60) |10|[0,1)
+[1,2)|[60,100)| 0|[1,2)
+(2 rows)
+
+
+starting permutation: s1rc s2rc s2updrp s1updrp s2c s1c s1qrp
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updrp: 
+  UPDATE fpo_rp FOR PORTION OF valid_at FROM 1 TO 6 SET n = n + 10;
+
+step s1updrp: 
+  UPDATE fpo_rp FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1;
+ <waiting ...>
+step s2c: COMMIT;
+step s1updrp: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s1c: COMMIT;
+step s1qrp: SELECT tableoid::regclass, * FROM fpo_rp ORDER BY id, valid_at;
+tableoid |id   |valid_at| n
+---------+-----+--------+--
+fpo_rp_lo|[1,2)|[1,6)   |10
+fpo_rp_hi|[1,2)|[6,10)  | 0
+(2 rows)
+
+
+starting permutation: s1rc s3rc s3lockown s1updown s2rc s2updown s2c s3c s1c s1qown
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s3rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s3lockown: SELECT * FROM fpo_own WHERE id = '[2,3)' FOR UPDATE;
+id   |valid_at|n
+-----+--------+-
+[2,3)|[0,100) |0
+(1 row)
+
+step s1updown: 
+  UPDATE fpo_own FOR PORTION OF valid_at FROM 10 TO 90 SET n = n + 1;
+ <waiting ...>
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updown: 
+  UPDATE fpo_own FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10
+  WHERE id = '[1,2)';
+
+step s2c: COMMIT;
+step s3c: COMMIT;
+step s1updown: <... completed>
+ERROR:  tuple to be updated was already modified by an operation triggered by the current command
+step s1c: COMMIT;
+step s1qown: SELECT * FROM fpo_own ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,40)  | 0
+[1,2)|[40,60) |10
+[1,2)|[60,100)| 0
+[2,3)|[0,100) | 0
+(4 rows)
+
+
+starting permutation: s1rc s2rc s2updtk s1updtk s2c s1c s1qtk
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updtk: 
+  UPDATE fpo_tk FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+
+step s1updtk: 
+  UPDATE fpo_tk FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1;
+ <waiting ...>
+step s2c: COMMIT;
+step s1updtk: <... completed>
+step s1c: COMMIT;
+step s1qtk: SELECT * FROM fpo_tk ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,5)   |11
+[2,3)|[5,10)  | 0
+(2 rows)
+
+
+starting permutation: s1rc s2rc s2updj s1updj s2c s1c s1qj
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updj: 
+  UPDATE fpo_j FOR PORTION OF valid_at FROM 30 TO 60 SET n = n + 10;
+
+step s1updj: 
+  UPDATE fpo_j FOR PORTION OF valid_at FROM 0 TO 100
+  SET n = n + a.x FROM fpo_adj a WHERE fpo_j.valid_at && a.r
+  RETURNING fpo_j.valid_at, fpo_j.n;
+ <waiting ...>
+step s2c: COMMIT;
+step s1updj: <... completed>
+valid_at|   n
+--------+----
+[30,60) |  11
+[0,30)  |   1
+[60,100)|1000
+(3 rows)
+
+step s1c: COMMIT;
+step s1qj: SELECT * FROM fpo_j ORDER BY id, valid_at;
+id   |valid_at|   n
+-----+--------+----
+[1,2)|[0,30)  |   1
+[1,2)|[30,60) |  11
+[1,2)|[60,100)|1000
+(3 rows)
+
+
+starting permutation: s4lock s1rc s1wait s2rc s2updstale s1updstale s2c s3fixstale s4unlock s1c s1qstale
+step s4lock: SELECT pg_advisory_lock(42);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1wait: SET LOCAL fpo.wait = on;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updstale: 
+  UPDATE fpo_stale FOR PORTION OF valid_at FROM 0 TO 5 SET n = 7;
+  UPDATE fpo_stale SET m = 9 WHERE valid_at = '[5,10)';
+
+step s1updstale: 
+  UPDATE fpo_stale FOR PORTION OF valid_at FROM 2 TO 8
+  SET n = n + 1 WHERE m = 0;
+ <waiting ...>
+step s2c: COMMIT;
+step s3fixstale: UPDATE fpo_stale SET m = 0 WHERE valid_at = '[5,10)';
+step s4unlock: SELECT pg_advisory_unlock(42);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1updstale: <... completed>
+step s1c: COMMIT;
+step s1qstale: SELECT * FROM fpo_stale ORDER BY id, valid_at;
+id   |valid_at|n|m
+-----+--------+-+-
+[1,2)|[0,2)   |7|0
+[1,2)|[2,5)   |8|0
+[1,2)|[5,8)   |1|0
+[1,2)|[8,10)  |0|0
+(4 rows)
 

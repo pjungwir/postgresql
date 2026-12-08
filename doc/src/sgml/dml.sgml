@@ -429,8 +429,9 @@ DELETE FROM products
    delete is running.  If the table's primary key has a
    <literal>WITHOUT OVERLAPS</literal> column and it is the
    <literal>FOR PORTION OF</literal> column, the update or delete follows that
-   history into the rows that now hold it.  Otherwise it fails with a
-   serialization failure, and the transaction can be retried.  See
+   history into the rows the other transaction wrote.  Otherwise it generally
+   fails with a serialization failure, and the transaction can be retried.
+   See
    <xref linkend="xact-read-committed"/>.
   </para>
  </sect1>
