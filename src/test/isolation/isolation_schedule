@@ -138,6 +138,7 @@ test: matview-write-skew
 test: lock-nowait
 test: for-portion-of
 test: for-portion-of-deadlock
+test: for-portion-of-db2
 test: ddl-dependency-locking
 test: tablespace-dependency-locking
 test: pub-concurrent-drop
