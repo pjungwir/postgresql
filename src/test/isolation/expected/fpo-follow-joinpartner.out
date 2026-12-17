@@ -1,0 +1,188 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2b s2split s2c s1asc s1t
+step s2b: BEGIN;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 30 TO 60 SET n = n + 10 WHERE id = '[1,2)';
+step s2c: COMMIT;
+step s1asc: 
+  UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + a.x
+	FROM (SELECT * FROM adj ORDER BY x OFFSET 0) a
+	WHERE t.id = '[1,2)' AND t.valid_at && a.r
+	RETURNING t.valid_at, t.n, a.x;
+
+valid_at|   n|   x
+--------+----+----
+[30,60) |  11|   1
+[0,30)  |   1|   1
+[60,100)|1000|1000
+(3 rows)
+
+step s1t: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at|   n
+-----+--------+----
+[1,2)|[0,30)  |   1
+[1,2)|[30,60) |  11
+[1,2)|[60,100)|1000
+(3 rows)
+
+
+starting permutation: s2b s2split s2c s1desc s1t
+step s2b: BEGIN;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 30 TO 60 SET n = n + 10 WHERE id = '[1,2)';
+step s2c: COMMIT;
+step s1desc: 
+  UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + a.x
+	FROM (SELECT * FROM adj ORDER BY x DESC OFFSET 0) a
+	WHERE t.id = '[1,2)' AND t.valid_at && a.r
+	RETURNING t.valid_at, t.n, a.x;
+
+valid_at|   n|   x
+--------+----+----
+[30,60) |1010|1000
+[0,30)  |   1|   1
+[60,100)|1000|1000
+(3 rows)
+
+step s1t: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at|   n
+-----+--------+----
+[1,2)|[0,30)  |   1
+[1,2)|[30,60) |1010
+[1,2)|[60,100)|1000
+(3 rows)
+
+
+starting permutation: s2b s2split s1asc s2c s1t
+step s2b: BEGIN;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 30 TO 60 SET n = n + 10 WHERE id = '[1,2)';
+step s1asc: 
+  UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + a.x
+	FROM (SELECT * FROM adj ORDER BY x OFFSET 0) a
+	WHERE t.id = '[1,2)' AND t.valid_at && a.r
+	RETURNING t.valid_at, t.n, a.x;
+ <waiting ...>
+step s2c: COMMIT;
+step s1asc: <... completed>
+valid_at|   n|   x
+--------+----+----
+[30,60) |  11|   1
+[0,30)  |   1|   1
+[60,100)|1000|1000
+(3 rows)
+
+step s1t: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at|   n
+-----+--------+----
+[1,2)|[0,30)  |   1
+[1,2)|[30,60) |  11
+[1,2)|[60,100)|1000
+(3 rows)
+
+
+starting permutation: s2b s2split s1desc s2c s1t
+step s2b: BEGIN;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 30 TO 60 SET n = n + 10 WHERE id = '[1,2)';
+step s1desc: 
+  UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + a.x
+	FROM (SELECT * FROM adj ORDER BY x DESC OFFSET 0) a
+	WHERE t.id = '[1,2)' AND t.valid_at && a.r
+	RETURNING t.valid_at, t.n, a.x;
+ <waiting ...>
+step s2c: COMMIT;
+step s1desc: <... completed>
+valid_at|   n|   x
+--------+----+----
+[30,60) |1010|1000
+[60,100)|1000|1000
+[0,30)  |   1|   1
+(3 rows)
+
+step s1t: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at|   n
+-----+--------+----
+[1,2)|[0,30)  |   1
+[1,2)|[30,60) |1010
+[1,2)|[60,100)|1000
+(3 rows)
+
+
+starting permutation: s2b s2h s2c s1h s1hq
+step s2b: BEGIN;
+step s2h: 
+  DELETE FROM h WHERE valid_at = '[2,5)';
+  UPDATE h FOR PORTION OF valid_at FROM 5 TO 6 SET n = n + 20 WHERE id = '[1,2)';
+  UPDATE h SET valid_at = '[3,6)' WHERE valid_at = '[5,6)';
+
+step s2c: COMMIT;
+step s1h: 
+  UPDATE h FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1
+	WHERE id = '[1,2)' RETURNING valid_at, n;
+
+valid_at| n
+--------+--
+[6,10)  | 1
+[3,6)   |21
+(2 rows)
+
+step s1hq: SELECT * FROM h ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[3,6)   |21
+[1,2)|[6,10)  | 1
+(2 rows)
+
+
+starting permutation: s2b s2h s1h s2c s1hq
+step s2b: BEGIN;
+step s2h: 
+  DELETE FROM h WHERE valid_at = '[2,5)';
+  UPDATE h FOR PORTION OF valid_at FROM 5 TO 6 SET n = n + 20 WHERE id = '[1,2)';
+  UPDATE h SET valid_at = '[3,6)' WHERE valid_at = '[5,6)';
+
+step s1h: 
+  UPDATE h FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1
+	WHERE id = '[1,2)' RETURNING valid_at, n;
+ <waiting ...>
+step s2c: COMMIT;
+step s1h: <... completed>
+valid_at| n
+--------+--
+[3,6)   |21
+[6,10)  | 1
+(2 rows)
+
+step s1hq: SELECT * FROM h ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[3,6)   |21
+[1,2)|[6,10)  | 1
+(2 rows)
+
+
+starting permutation: s1trig s2b s2h s1h s2c s1hq
+step s1trig: CREATE TRIGGER h_noop BEFORE UPDATE ON h FOR EACH ROW EXECUTE FUNCTION h_noop();
+step s2b: BEGIN;
+step s2h: 
+  DELETE FROM h WHERE valid_at = '[2,5)';
+  UPDATE h FOR PORTION OF valid_at FROM 5 TO 6 SET n = n + 20 WHERE id = '[1,2)';
+  UPDATE h SET valid_at = '[3,6)' WHERE valid_at = '[5,6)';
+
+step s1h: 
+  UPDATE h FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1
+	WHERE id = '[1,2)' RETURNING valid_at, n;
+ <waiting ...>
+step s2c: COMMIT;
+step s1h: <... completed>
+valid_at| n
+--------+--
+[3,6)   |21
+[6,10)  | 1
+(2 rows)
+
+step s1hq: SELECT * FROM h ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[3,6)   |21
+[1,2)|[6,10)  | 1
+(2 rows)
+

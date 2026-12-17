@@ -1,0 +1,228 @@
+Parsed test spec with 4 sessions
+
+starting permutation: s2split s3widen s1rc s1upd s1c s1q
+step s2split: 
+	BEGIN;
+	UPDATE t FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+	DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 40;
+	COMMIT;
+
+step s3widen: 
+	BEGIN;
+	UPDATE t SET valid_at = '[0,40)' WHERE valid_at = '[60,100)';
+	UPDATE t SET valid_at = '[40,100)' WHERE valid_at = '[40,60)';
+	COMMIT;
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1 WHERE wait_s4();
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,40)  | 1
+[1,2)|[40,100)|11
+(2 rows)
+
+
+starting permutation: s4lock s1rc s1upd s2split s3widen s4unlock s1c s1q_bug_upd
+step s4lock: SELECT pg_advisory_lock(1);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1 WHERE wait_s4(); <waiting ...>
+step s2split: 
+	BEGIN;
+	UPDATE t FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+	DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 40;
+	COMMIT;
+
+step s3widen: 
+	BEGIN;
+	UPDATE t SET valid_at = '[0,40)' WHERE valid_at = '[60,100)';
+	UPDATE t SET valid_at = '[40,100)' WHERE valid_at = '[40,60)';
+	COMMIT;
+
+step s4unlock: SELECT pg_advisory_unlock(1);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1q_bug_upd: 
+	-- NOT FIXED: serial order gives:
+	-- id   |valid_at| n
+	-- -----+--------+--
+	-- [1,2)|[0,40)  | 1
+	-- [1,2)|[40,100)|11
+	-- (2 rows)
+	SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,40)  | 0
+[1,2)|[40,100)|11
+(2 rows)
+
+
+starting permutation: s2split s3widen s1rc s1del s1c s1q
+step s2split: 
+	BEGIN;
+	UPDATE t FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+	DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 40;
+	COMMIT;
+
+step s3widen: 
+	BEGIN;
+	UPDATE t SET valid_at = '[0,40)' WHERE valid_at = '[60,100)';
+	UPDATE t SET valid_at = '[40,100)' WHERE valid_at = '[40,60)';
+	COMMIT;
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 100 WHERE wait_s4();
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id|valid_at|n
+--+--------+-
+(0 rows)
+
+
+starting permutation: s4lock s1rc s1del s2split s3widen s4unlock s1c s1q_bug_del
+step s4lock: SELECT pg_advisory_lock(1);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 100 WHERE wait_s4(); <waiting ...>
+step s2split: 
+	BEGIN;
+	UPDATE t FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+	DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 40;
+	COMMIT;
+
+step s3widen: 
+	BEGIN;
+	UPDATE t SET valid_at = '[0,40)' WHERE valid_at = '[60,100)';
+	UPDATE t SET valid_at = '[40,100)' WHERE valid_at = '[40,60)';
+	COMMIT;
+
+step s4unlock: SELECT pg_advisory_unlock(1);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1del: <... completed>
+step s1c: COMMIT;
+step s1q_bug_del: 
+	-- NOT FIXED: serial order gives:
+	-- id|valid_at|n
+	-- --+--------+-
+	-- (0 rows)
+	SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at|n
+-----+--------+-
+[1,2)|[0,40)  |0
+(1 row)
+
+
+starting permutation: s4lock s1rc s1upd s2split s3move s4unlock s1c s1q
+step s4lock: SELECT pg_advisory_lock(1);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1 WHERE wait_s4(); <waiting ...>
+step s2split: 
+	BEGIN;
+	UPDATE t FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+	DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 40;
+	COMMIT;
+
+step s3move: UPDATE t SET valid_at = '[0,40)' WHERE valid_at = '[60,100)';
+step s4unlock: SELECT pg_advisory_unlock(1);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,40)  | 1
+[1,2)|[40,60) |11
+(2 rows)
+
+
+starting permutation: s2split s3move s1rc s1upd50 s1c s1q
+step s2split: 
+	BEGIN;
+	UPDATE t FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+	DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 40;
+	COMMIT;
+
+step s3move: UPDATE t SET valid_at = '[0,40)' WHERE valid_at = '[60,100)';
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd50: UPDATE t FOR PORTION OF valid_at FROM 0 TO 50 SET n = n + 1 WHERE wait_s4();
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,40)  | 1
+[1,2)|[40,50) |11
+[1,2)|[50,60) |10
+(3 rows)
+
+
+starting permutation: s4lock s1rc s1upd50 s2split s3move s4unlock s1c s1q_limit
+step s4lock: SELECT pg_advisory_lock(1);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd50: UPDATE t FOR PORTION OF valid_at FROM 0 TO 50 SET n = n + 1 WHERE wait_s4(); <waiting ...>
+step s2split: 
+	BEGIN;
+	UPDATE t FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+	DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 40;
+	COMMIT;
+
+step s3move: UPDATE t SET valid_at = '[0,40)' WHERE valid_at = '[60,100)';
+step s4unlock: SELECT pg_advisory_unlock(1);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1upd50: <... completed>
+step s1c: COMMIT;
+step s1q_limit: 
+	-- LIMITATION, by design: serial order gives:
+	-- id   |valid_at| n
+	-- -----+--------+--
+	-- [1,2)|[0,40)  | 1
+	-- [1,2)|[40,50) |11
+	-- [1,2)|[50,60) |10
+	-- (3 rows)
+	SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,40)  | 0
+[1,2)|[40,50) |11
+[1,2)|[50,60) |10
+(3 rows)
+

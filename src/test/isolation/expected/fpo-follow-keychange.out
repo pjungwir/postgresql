@@ -1,0 +1,86 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2rc s2split s2rename s2c s1rc s1upd s1c s1q
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 3 TO 5 SET n = n + 10;
+step s2rename: UPDATE t SET id = '[2,3)' WHERE id = '[1,2)';
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 1 TO 10 SET n = n + 1;
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[2,3)|[1,3)   | 1
+[2,3)|[3,5)   |11
+[2,3)|[5,10)  | 1
+(3 rows)
+
+
+starting permutation: s1rc s2rc s2split s2rename s1upd s2c s1c s1q
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 3 TO 5 SET n = n + 10;
+step s2rename: UPDATE t SET id = '[2,3)' WHERE id = '[1,2)';
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 1 TO 10 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[2,3)|[1,3)   | 1
+[2,3)|[3,5)   |11
+[2,3)|[5,10)  | 1
+(3 rows)
+
+
+starting permutation: s1rc s2rc s2split s2rename s1del s2c s1c s1q
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 3 TO 5 SET n = n + 10;
+step s2rename: UPDATE t SET id = '[2,3)' WHERE id = '[1,2)';
+step s1del: DELETE FROM t FOR PORTION OF valid_at FROM 1 TO 10; <waiting ...>
+step s2c: COMMIT;
+step s1del: <... completed>
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id|valid_at|n
+--+--------+-
+(0 rows)
+
+
+starting permutation: s2rc s2splitc s2cascade s2c s1rc s1updc s1c s1qc
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2splitc: UPDATE c FOR PORTION OF valid_at FROM 3 TO 5 SET n = n + 10;
+step s2cascade: UPDATE p SET id = '[2,3)' WHERE id = '[1,2)';
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1updc: UPDATE c FOR PORTION OF valid_at FROM 1 TO 10 SET n = n + 1;
+step s1c: COMMIT;
+step s1qc: SELECT * FROM c ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[2,3)|[1,3)   | 1
+[2,3)|[3,5)   |11
+[2,3)|[5,10)  | 1
+(3 rows)
+
+
+starting permutation: s1rc s2rc s2splitc s2cascade s1updc s2c s1c s1qc
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2splitc: UPDATE c FOR PORTION OF valid_at FROM 3 TO 5 SET n = n + 10;
+step s2cascade: UPDATE p SET id = '[2,3)' WHERE id = '[1,2)';
+step s1updc: UPDATE c FOR PORTION OF valid_at FROM 1 TO 10 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1updc: <... completed>
+step s1c: COMMIT;
+step s1qc: SELECT * FROM c ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[2,3)|[1,3)   | 1
+[2,3)|[3,5)   |11
+[2,3)|[5,10)  | 1
+(3 rows)
+

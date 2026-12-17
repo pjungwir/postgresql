@@ -1,0 +1,115 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2rc s2key s2upd s2c s1rc s1upd s1c s1check
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2key: SET LOCAL fpo.tr = key;
+step s2upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 200 SET n = n + 1;
+step s1c: COMMIT;
+step s1check: SELECT * FROM fpo_tr ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,5)   |11
+[2,3)|[5,10)  | 1
+(2 rows)
+
+
+starting permutation: s1rc s2rc s2key s2upd s1upd s2c s1c s1check_keybug
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2key: SET LOCAL fpo.tr = key;
+step s2upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s1upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 200 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1check_keybug: 
+  -- NOT FIXED (to be documented): serial order gives:
+  -- id   |valid_at| n
+  -- -----+--------+--
+  -- [1,2)|[0,5)   |11
+  -- [2,3)|[5,10)  | 1
+  SELECT * FROM fpo_tr ORDER BY id, valid_at;
+
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,5)   |11
+[2,3)|[5,10)  | 0
+(2 rows)
+
+
+starting permutation: s2rc s2shift s2upd s2c s1rc s1upd s1c s1check
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2shift: SET LOCAL fpo.tr = shift;
+step s2upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 200 SET n = n + 1;
+step s1c: COMMIT;
+step s1check: SELECT * FROM fpo_tr ORDER BY id, valid_at;
+id   |valid_at | n
+-----+---------+--
+[1,2)|[0,5)    |11
+[1,2)|[105,110)| 1
+(2 rows)
+
+
+starting permutation: s1rc s2rc s2shift s2upd s1upd s2c s1c s1check_shiftbug
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2shift: SET LOCAL fpo.tr = shift;
+step s2upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s1upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 200 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1check_shiftbug: 
+  -- NOT FIXED (to be documented): serial order gives:
+  -- id   |valid_at | n
+  -- -----+---------+--
+  -- [1,2)|[0,5)    |11
+  -- [1,2)|[105,110)| 1
+  SELECT * FROM fpo_tr ORDER BY id, valid_at;
+
+id   |valid_at | n
+-----+---------+--
+[1,2)|[0,5)    |11
+[1,2)|[105,110)| 0
+(2 rows)
+
+
+starting permutation: s1rc s2rc s2narrow s2upd s1upd s2c s1c s1check
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2narrow: SET LOCAL fpo.tr = narrow;
+step s2upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s1upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 200 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1check: SELECT * FROM fpo_tr ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,5)   |11
+[1,2)|[5,7)   | 1
+(2 rows)
+
+
+starting permutation: s1rc s2rc s2widen s2upd s1upd s2c s1c s1check
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2widen: SET LOCAL fpo.tr = widen;
+step s2upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s1upd: UPDATE fpo_tr FOR PORTION OF valid_at FROM 0 TO 200 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1check: SELECT * FROM fpo_tr ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,5)   |11
+[1,2)|[5,13)  | 1
+(2 rows)
+

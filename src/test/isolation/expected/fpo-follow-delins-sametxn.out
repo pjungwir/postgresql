@@ -1,0 +1,83 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2b s2delins s1plain s2c s1q
+step s2b: BEGIN;
+step s2delins: 
+  DELETE FROM t WHERE id = '[1,2)';
+  INSERT INTO t VALUES ('[1,2)', '[0,10)', 50);
+
+step s1plain: UPDATE t SET n = n + 1 WHERE id = '[1,2)'; <waiting ...>
+step s2c: COMMIT;
+step s1plain: <... completed>
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,10)  |50
+(1 row)
+
+
+starting permutation: s2b s2delins s1fpo s2c s1check_bug
+step s2b: BEGIN;
+step s2delins: 
+  DELETE FROM t WHERE id = '[1,2)';
+  INSERT INTO t VALUES ('[1,2)', '[0,10)', 50);
+
+step s1fpo: UPDATE t FOR PORTION OF valid_at FROM 2 TO 8 SET n = n + 1 WHERE id = '[1,2)'; <waiting ...>
+step s2c: COMMIT;
+step s1fpo: <... completed>
+step s1check_bug: 
+  -- NOT FIXED: EvalPlanQual semantics give:
+  -- id   |valid_at| n
+  -- -----+--------+--
+  -- [1,2)|[0,10)  |50
+  SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,2)   |50
+[1,2)|[2,8)   |51
+[1,2)|[8,10)  |50
+(3 rows)
+
+
+starting permutation: s2b s2cte s1fpo s2c s1check_bug
+step s2b: BEGIN;
+step s2cte: 
+  WITH d AS (DELETE FROM t WHERE id = '[1,2)' RETURNING *)
+  INSERT INTO t SELECT id, valid_at, 50 FROM d;
+
+step s1fpo: UPDATE t FOR PORTION OF valid_at FROM 2 TO 8 SET n = n + 1 WHERE id = '[1,2)'; <waiting ...>
+step s2c: COMMIT;
+step s1fpo: <... completed>
+step s1check_bug: 
+  -- NOT FIXED: EvalPlanQual semantics give:
+  -- id   |valid_at| n
+  -- -----+--------+--
+  -- [1,2)|[0,10)  |50
+  SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,2)   |50
+[1,2)|[2,8)   |51
+[1,2)|[8,10)  |50
+(3 rows)
+
+
+starting permutation: s2b s2delsp s1fpo s2c s1q
+step s2b: BEGIN;
+step s2delsp: 
+  DELETE FROM t WHERE id = '[1,2)';
+  SAVEPOINT a;
+  INSERT INTO t VALUES ('[1,2)', '[0,10)', 50);
+  RELEASE a;
+
+step s1fpo: UPDATE t FOR PORTION OF valid_at FROM 2 TO 8 SET n = n + 1 WHERE id = '[1,2)'; <waiting ...>
+step s2c: COMMIT;
+step s1fpo: <... completed>
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,10)  |50
+(1 row)
+

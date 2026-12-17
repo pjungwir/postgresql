@@ -1,0 +1,120 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2rc s2merge s2c s1rc s1upd s1c s1check
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2merge: 
+  DELETE FROM fpo_df FOR PORTION OF valid_at FROM 0 TO 5;
+  UPDATE fpo_df SET valid_at = '[0,10)', n = 100 WHERE valid_at = '[5,10)';
+
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE fpo_df FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1;
+step s1c: COMMIT;
+step s1check: 
+  SELECT * FROM fpo_df ORDER BY id, valid_at;
+  SELECT * FROM fpo_df_log ORDER BY op, valid_at;
+
+id   |valid_at|  n|gone
+-----+--------+---+----
+[1,2)|[0,10)  |100|f   
+(1 row)
+
+op    |valid_at|  n
+------+--------+---
+UPDATE|[0,10)  |100
+(1 row)
+
+
+starting permutation: s1rc s2rc s2merge s1upd s2c s1c s1check_updbug
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2merge: 
+  DELETE FROM fpo_df FOR PORTION OF valid_at FROM 0 TO 5;
+  UPDATE fpo_df SET valid_at = '[0,10)', n = 100 WHERE valid_at = '[5,10)';
+
+step s1upd: UPDATE fpo_df FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1check_updbug: 
+  -- NOT FIXED: serial order gives:
+  -- id   |valid_at|  n|gone
+  -- -----+--------+---+----
+  -- [1,2)|[0,10)  |100|f
+  --
+  -- op    |valid_at|  n
+  -- ------+--------+---
+  -- UPDATE|[0,10)  |100
+  SELECT * FROM fpo_df ORDER BY id, valid_at;
+  SELECT * FROM fpo_df_log ORDER BY op, valid_at;
+
+id   |valid_at|  n|gone
+-----+--------+---+----
+[1,2)|[0,10)  |100|f   
+(1 row)
+
+op    |valid_at|  n
+------+--------+---
+UPDATE|[0,10)  |100
+UPDATE|[0,10)  |100
+(2 rows)
+
+
+starting permutation: s2rc s2merge s2c s1rc s1del s1c s1check
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2merge: 
+  DELETE FROM fpo_df FOR PORTION OF valid_at FROM 0 TO 5;
+  UPDATE fpo_df SET valid_at = '[0,10)', n = 100 WHERE valid_at = '[5,10)';
+
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: DELETE FROM fpo_df FOR PORTION OF valid_at FROM 0 TO 10;
+step s1c: COMMIT;
+step s1check: 
+  SELECT * FROM fpo_df ORDER BY id, valid_at;
+  SELECT * FROM fpo_df_log ORDER BY op, valid_at;
+
+id   |valid_at|  n|gone
+-----+--------+---+----
+[1,2)|[0,10)  |100|t   
+(1 row)
+
+op    |valid_at|  n
+------+--------+---
+DELETE|[0,10)  |100
+(1 row)
+
+
+starting permutation: s1rc s2rc s2merge s1del s2c s1c s1check_delbug
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2merge: 
+  DELETE FROM fpo_df FOR PORTION OF valid_at FROM 0 TO 5;
+  UPDATE fpo_df SET valid_at = '[0,10)', n = 100 WHERE valid_at = '[5,10)';
+
+step s1del: DELETE FROM fpo_df FOR PORTION OF valid_at FROM 0 TO 10; <waiting ...>
+step s2c: COMMIT;
+step s1del: <... completed>
+ERROR:  tuple to be updated was already modified by an operation triggered by the current command
+step s1c: COMMIT;
+step s1check_delbug: 
+  -- NOT FIXED: serial order lets s1del succeed and gives:
+  -- id   |valid_at|  n|gone
+  -- -----+--------+---+----
+  -- [1,2)|[0,10)  |100|t
+  --
+  -- op    |valid_at|  n
+  -- ------+--------+---
+  -- DELETE|[0,10)  |100
+  SELECT * FROM fpo_df ORDER BY id, valid_at;
+  SELECT * FROM fpo_df_log ORDER BY op, valid_at;
+
+id   |valid_at|  n|gone
+-----+--------+---+----
+[1,2)|[0,10)  |100|f   
+(1 row)
+
+op|valid_at|n
+--+--------+-
+(0 rows)
+

@@ -1,0 +1,57 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2b s2split s2hide s2c s1upd s1q
+step s2b: BEGIN;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 4 TO 5 SET n = 7 WHERE id = '[1,2)';
+step s2hide: UPDATE t SET secret = 'hidden' WHERE valid_at = '[5,10)';
+step s2c: COMMIT;
+step s1upd: 
+  SET client_min_messages = debug1;
+  UPDATE t FOR PORTION OF valid_at FROM 2 TO 8 SET n = n + 1
+	WHERE id = '[1,2)' RETURNING valid_at, n;
+  RESET client_min_messages;
+
+valid_at|n
+--------+-
+[4,5)   |8
+[2,4)   |1
+(2 rows)
+
+step s1q: RESET ROLE; SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at|n|secret
+-----+--------+-+------
+[1,2)|[0,2)   |0|public
+[1,2)|[2,4)   |1|public
+[1,2)|[4,5)   |8|public
+[1,2)|[5,10)  |0|hidden
+(4 rows)
+
+
+starting permutation: s2b s2split s2hide s1upd s2c s1q
+step s2b: BEGIN;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 4 TO 5 SET n = 7 WHERE id = '[1,2)';
+step s2hide: UPDATE t SET secret = 'hidden' WHERE valid_at = '[5,10)';
+step s1upd: 
+  SET client_min_messages = debug1;
+  UPDATE t FOR PORTION OF valid_at FROM 2 TO 8 SET n = n + 1
+	WHERE id = '[1,2)' RETURNING valid_at, n;
+  RESET client_min_messages;
+ <waiting ...>
+step s2c: COMMIT;
+s1: DEBUG:  FOR PORTION OF history moved to the row with valid_at [0,4)
+step s1upd: <... completed>
+valid_at|n
+--------+-
+[4,5)   |8
+[2,4)   |1
+(2 rows)
+
+step s1q: RESET ROLE; SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at|n|secret
+-----+--------+-+------
+[1,2)|[0,2)   |0|public
+[1,2)|[2,4)   |1|public
+[1,2)|[4,5)   |8|public
+[1,2)|[5,10)  |0|hidden
+(4 rows)
+

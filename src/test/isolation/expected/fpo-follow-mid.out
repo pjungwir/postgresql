@@ -1,0 +1,124 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2rc s2split s2moveL s2widen s2c s1rc s1upd s1c s1q
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2moveL: UPDATE t SET valid_at = '[20,30)' WHERE valid_at = '[5,10)';
+step s2widen: UPDATE t SET valid_at = '[0,10)' WHERE valid_at = '[0,5)';
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1;
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,10)  |11
+[1,2)|[20,30) | 1
+(2 rows)
+
+
+starting permutation: s2rc s2split s2moveL s2widen s1rc s1upd s2c s1c s1q_bug_upd
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2moveL: UPDATE t SET valid_at = '[20,30)' WHERE valid_at = '[5,10)';
+step s2widen: UPDATE t SET valid_at = '[0,10)' WHERE valid_at = '[0,5)';
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1q_bug_upd: 
+	-- NOT FIXED: serial order gives:
+	-- id   |valid_at| n
+	-- -----+--------+--
+	-- [1,2)|[0,10)  |11
+	-- [1,2)|[20,30) | 1
+	-- (2 rows)
+	SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at| n
+-----+--------+--
+[1,2)|[0,10)  |11
+[1,2)|[20,30) | 0
+(2 rows)
+
+
+starting permutation: s2rc s2split s2moveL s2widen s2c s1rc s1del s1c s1q
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2moveL: UPDATE t SET valid_at = '[20,30)' WHERE valid_at = '[5,10)';
+step s2widen: UPDATE t SET valid_at = '[0,10)' WHERE valid_at = '[0,5)';
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 100;
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id|valid_at|n
+--+--------+-
+(0 rows)
+
+
+starting permutation: s2rc s2split s2moveL s2widen s1rc s1del s2c s1c s1q_bug_del
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2moveL: UPDATE t SET valid_at = '[20,30)' WHERE valid_at = '[5,10)';
+step s2widen: UPDATE t SET valid_at = '[0,10)' WHERE valid_at = '[0,5)';
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 100; <waiting ...>
+step s2c: COMMIT;
+step s1del: <... completed>
+step s1c: COMMIT;
+step s1q_bug_del: 
+	-- NOT FIXED: serial order gives:
+	-- id|valid_at|n
+	-- --+--------+-
+	-- (0 rows)
+	SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at|n
+-----+--------+-
+[1,2)|[20,30) |0
+(1 row)
+
+
+starting permutation: s2rc s2splitnp s2widennp s2c s1rc s1updnp s1c s1qnp
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2splitnp: UPDATE np FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2widennp: UPDATE np SET valid_at = '[0,10)' WHERE valid_at = '[0,5)';
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1updnp: UPDATE np FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1;
+step s1c: COMMIT;
+step s1qnp: SELECT * FROM np ORDER BY id, valid_at;
+id|valid_at| n
+--+--------+--
+ 1|[0,10)  |11
+ 1|[5,10)  | 1
+(2 rows)
+
+
+starting permutation: s2rc s2splitnp s2widennp s1rc s1updnp s2c s1c s1qnp_bug
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2splitnp: UPDATE np FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2widennp: UPDATE np SET valid_at = '[0,10)' WHERE valid_at = '[0,5)';
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1updnp: UPDATE np FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1updnp: <... completed>
+step s1c: COMMIT;
+step s1qnp_bug: 
+	-- NOT FIXED: serial order gives:
+	-- id|valid_at| n
+	-- --+--------+--
+	--  1|[0,10)  |11
+	--  1|[5,10)  | 1
+	-- (2 rows)
+	-- A serialization failure in s1 would also be correct.
+	SELECT * FROM np ORDER BY id, valid_at;
+
+id|valid_at| n
+--+--------+--
+ 1|[0,10)  |11
+ 1|[5,10)  | 0
+(2 rows)
+

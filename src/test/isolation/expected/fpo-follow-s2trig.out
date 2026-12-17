@@ -1,0 +1,45 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2rc s2upd s2c s1rc s1upd s1c s1check
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd: UPDATE fpo_rk FOR PORTION OF valid_at FROM 0 TO 5 SET n = 99;
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE fpo_rk FOR PORTION OF valid_at FROM 0 TO 10
+	SET n = n + 1 WHERE id = '[1,2)';
+
+step s1c: COMMIT;
+step s1check: SELECT * FROM fpo_rk ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[1,2)|[5,10)  | 1
+[2,3)|[0,10)  |99
+(2 rows)
+
+
+starting permutation: s1rc s2rc s2upd s1upd s2c s1c s1check_bug
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd: UPDATE fpo_rk FOR PORTION OF valid_at FROM 0 TO 5 SET n = 99;
+step s1upd: 
+  UPDATE fpo_rk FOR PORTION OF valid_at FROM 0 TO 10
+	SET n = n + 1 WHERE id = '[1,2)';
+ <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1check_bug: 
+  -- NOT FIXED: serial order gives:
+  -- id   |valid_at| n
+  -- -----+--------+--
+  -- [1,2)|[5,10)  | 1
+  -- [2,3)|[0,10)  |99
+  SELECT * FROM fpo_rk ORDER BY id, valid_at;
+
+id   |valid_at| n
+-----+--------+--
+[1,2)|[5,10)  | 0
+[2,3)|[0,10)  |99
+(2 rows)
+

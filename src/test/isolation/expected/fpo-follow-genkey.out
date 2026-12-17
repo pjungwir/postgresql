@@ -1,0 +1,77 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2rc s2updg s2c s1rc s1updg s1c s1qg
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updg: UPDATE g FOR PORTION OF valid_at FROM 10 TO 60 SET n = n + 10;
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1updg: UPDATE g FOR PORTION OF valid_at FROM 70 TO 80 SET n = n + 1;
+step s1c: COMMIT;
+step s1qg: SELECT * FROM g ORDER BY id, valid_at;
+id   |valid_at| n|half 
+-----+--------+--+-----
+[1,2)|[10,60) |10|[0,1)
+[1,2)|[60,70) | 0|[1,2)
+[1,2)|[70,80) | 1|[1,2)
+[1,2)|[80,100)| 0|[1,2)
+(4 rows)
+
+
+starting permutation: s1rc s2rc s2updg s1updg s2c s1c s1qg
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updg: UPDATE g FOR PORTION OF valid_at FROM 10 TO 60 SET n = n + 10;
+step s1updg: UPDATE g FOR PORTION OF valid_at FROM 70 TO 80 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1updg: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s1c: COMMIT;
+step s1qg: SELECT * FROM g ORDER BY id, valid_at;
+id   |valid_at| n|half 
+-----+--------+--+-----
+[1,2)|[10,60) |10|[0,1)
+[1,2)|[60,100)| 0|[1,2)
+(2 rows)
+
+
+starting permutation: s2rc s2updtr s2c s1rc s1updtr s1c s1qtr
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updtr: UPDATE tr FOR PORTION OF valid_at FROM 10 TO 60 SET n = n + 10;
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1updtr: UPDATE tr FOR PORTION OF valid_at FROM 70 TO 80 SET n = n + 1;
+step s1c: COMMIT;
+step s1qtr: SELECT * FROM tr ORDER BY id, valid_at;
+id   |valid_at| n|half 
+-----+--------+--+-----
+[1,2)|[10,60) |10|[0,1)
+[1,2)|[60,70) | 0|[1,2)
+[1,2)|[70,80) | 1|[1,2)
+[1,2)|[80,100)| 0|[1,2)
+(4 rows)
+
+
+starting permutation: s1rc s2rc s2updtr s1updtr s2c s1c s1qtr_bug
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2updtr: UPDATE tr FOR PORTION OF valid_at FROM 10 TO 60 SET n = n + 10;
+step s1updtr: UPDATE tr FOR PORTION OF valid_at FROM 70 TO 80 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1updtr: <... completed>
+step s1c: COMMIT;
+step s1qtr_bug: 
+  -- NOT FIXED: serial order gives:
+  -- id   |valid_at| n|half
+  -- -----+--------+--+-----
+  -- [1,2)|[10,60) |10|[0,1)
+  -- [1,2)|[60,70) | 0|[1,2)
+  -- [1,2)|[70,80) | 1|[1,2)
+  -- [1,2)|[80,100)| 0|[1,2)
+  SELECT * FROM tr ORDER BY id, valid_at;
+
+id   |valid_at| n|half 
+-----+--------+--+-----
+[1,2)|[10,60) |10|[0,1)
+[1,2)|[60,100)| 0|[1,2)
+(2 rows)
+

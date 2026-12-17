@@ -1,0 +1,81 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s3lock s1rc s1upd u0 u1 tins s3unlock s1c s1check
+step s3lock: SELECT pg_advisory_lock(42);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE fpo_of FOR PORTION OF valid_at FROM 0 TO 100
+	SET n = n + 1 WHERE id = '[1,2)' AND fpo_of_pause();
+ <waiting ...>
+step u0: UPDATE fpo_of FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+step u1: DELETE FROM fpo_of FOR PORTION OF valid_at FROM 0 TO 20;
+step tins: INSERT INTO fpo_of VALUES ('[1,2)', '[0,20)', 100);
+step s3unlock: SELECT pg_advisory_unlock(42);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1check: SELECT * FROM fpo_of ORDER BY id, valid_at;
+id   |valid_at|  n
+-----+--------+---
+[1,2)|[0,20)  |100
+[1,2)|[20,40) |  1
+[1,2)|[40,60) | 11
+[1,2)|[60,100)|  1
+(4 rows)
+
+
+starting permutation: s3lock s1rc s1upd u0 u1 tins u2 s3unlock s1c s1check_bug
+step s3lock: SELECT pg_advisory_lock(42);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE fpo_of FOR PORTION OF valid_at FROM 0 TO 100
+	SET n = n + 1 WHERE id = '[1,2)' AND fpo_of_pause();
+ <waiting ...>
+step u0: UPDATE fpo_of FOR PORTION OF valid_at FROM 40 TO 60 SET n = n + 10;
+step u1: DELETE FROM fpo_of FOR PORTION OF valid_at FROM 0 TO 20;
+step tins: INSERT INTO fpo_of VALUES ('[1,2)', '[0,20)', 100);
+step u2: UPDATE fpo_of FOR PORTION OF valid_at FROM 10 TO 30 SET n = n + 1000;
+step s3unlock: SELECT pg_advisory_unlock(42);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1check_bug: 
+  -- NOT FIXED: EvalPlanQual's rule, as in the control permutation, gives:
+  -- id   |valid_at|   n
+  -- -----+--------+----
+  -- [1,2)|[0,10)  | 100
+  -- [1,2)|[10,20) |1100
+  -- [1,2)|[20,30) |1001
+  -- [1,2)|[30,40) |   1
+  -- [1,2)|[40,60) |  11
+  -- [1,2)|[60,100)|   1
+  SELECT * FROM fpo_of ORDER BY id, valid_at;
+
+id   |valid_at|   n
+-----+--------+----
+[1,2)|[0,10)  | 101
+[1,2)|[10,20) |1101
+[1,2)|[20,30) |1001
+[1,2)|[30,40) |   1
+[1,2)|[40,60) |  11
+[1,2)|[60,100)|   1
+(6 rows)
+

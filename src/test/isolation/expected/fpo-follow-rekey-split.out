@@ -1,0 +1,124 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2rc s2rekey s2split s2c s1rc s1upd s1c s1q
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rekey: UPDATE t SET id = '[2,3)' WHERE id = '[1,2)';
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10 WHERE id = '[2,3)';
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1;
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at| n
+-----+--------+--
+[2,3)|[0,5)   |11
+[2,3)|[5,10)  | 1
+(2 rows)
+
+
+starting permutation: s2rc s2rekey s2split s1rc s1upd s2c s1c s1q_bug_upd
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rekey: UPDATE t SET id = '[2,3)' WHERE id = '[1,2)';
+step s2split: UPDATE t FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10 WHERE id = '[2,3)';
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1q_bug_upd: 
+	-- NOT FIXED: serial order gives:
+	-- id   |valid_at| n
+	-- -----+--------+--
+	-- [2,3)|[0,5)   |11
+	-- [2,3)|[5,10)  | 1
+	-- (2 rows)
+	SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at| n
+-----+--------+--
+[2,3)|[0,5)   |11
+[2,3)|[5,10)  | 0
+(2 rows)
+
+
+starting permutation: s2rc s2rekey s2del s2c s1rc s1del s1c s1q
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rekey: UPDATE t SET id = '[2,3)' WHERE id = '[1,2)';
+step s2del: DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 5 WHERE id = '[2,3)';
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 100;
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id|valid_at|n
+--+--------+-
+(0 rows)
+
+
+starting permutation: s2rc s2rekey s2del s1rc s1del s2c s1c s1q_bug_del
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rekey: UPDATE t SET id = '[2,3)' WHERE id = '[1,2)';
+step s2del: DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 5 WHERE id = '[2,3)';
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: DELETE FROM t FOR PORTION OF valid_at FROM 0 TO 100; <waiting ...>
+step s2c: COMMIT;
+step s1del: <... completed>
+step s1c: COMMIT;
+step s1q_bug_del: 
+	-- NOT FIXED: serial order gives:
+	-- id|valid_at|n
+	-- --+--------+-
+	-- (0 rows)
+	SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at|n
+-----+--------+-
+[2,3)|[5,10)  |0
+(1 row)
+
+
+starting permutation: s2rc s2split1 s2rekeyL s2split2 s2c s1rc s1upd s1c s1q
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split1: UPDATE t FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2rekeyL: UPDATE t SET id = '[2,3)' WHERE valid_at = '[5,10)';
+step s2split2: UPDATE t FOR PORTION OF valid_at FROM 5 TO 7 SET n = n + 100 WHERE id = '[2,3)';
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1;
+step s1c: COMMIT;
+step s1q: SELECT * FROM t ORDER BY id, valid_at;
+id   |valid_at|  n
+-----+--------+---
+[1,2)|[0,5)   | 11
+[2,3)|[5,7)   |101
+[2,3)|[7,10)  |  1
+(3 rows)
+
+
+starting permutation: s2rc s2split1 s2rekeyL s2split2 s1rc s1upd s2c s1c s1q_bug_upd2
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2split1: UPDATE t FOR PORTION OF valid_at FROM 0 TO 5 SET n = n + 10;
+step s2rekeyL: UPDATE t SET id = '[2,3)' WHERE valid_at = '[5,10)';
+step s2split2: UPDATE t FOR PORTION OF valid_at FROM 5 TO 7 SET n = n + 100 WHERE id = '[2,3)';
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE t FOR PORTION OF valid_at FROM 0 TO 100 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+step s1c: COMMIT;
+step s1q_bug_upd2: 
+	-- NOT FIXED: serial order gives:
+	-- id   |valid_at|  n
+	-- -----+--------+---
+	-- [1,2)|[0,5)   | 11
+	-- [2,3)|[5,7)   |101
+	-- [2,3)|[7,10)  |  1
+	-- (3 rows)
+	SELECT * FROM t ORDER BY id, valid_at;
+
+id   |valid_at|  n
+-----+--------+---
+[1,2)|[0,5)   | 11
+[2,3)|[5,7)   |101
+[2,3)|[7,10)  |  0
+(3 rows)
+

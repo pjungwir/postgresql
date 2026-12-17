@@ -1,0 +1,33 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2rc s2upd s2c s1rc s1upd s1c s1q
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd: UPDATE rp FOR PORTION OF valid_at FROM 1 TO 6 SET n = n + 10;
+step s2c: COMMIT;
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: UPDATE rp FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1;
+step s1c: COMMIT;
+step s1q: SELECT tableoid::regclass, * FROM rp ORDER BY id, valid_at;
+tableoid|id   |valid_at| n
+--------+-----+--------+--
+rp_lo   |[1,2)|[1,6)   |11
+rp_hi   |[1,2)|[6,10)  | 1
+(2 rows)
+
+
+starting permutation: s1rc s2rc s2upd s1upd s2c s1c s1q
+step s1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd: UPDATE rp FOR PORTION OF valid_at FROM 1 TO 6 SET n = n + 10;
+step s1upd: UPDATE rp FOR PORTION OF valid_at FROM 0 TO 10 SET n = n + 1; <waiting ...>
+step s2c: COMMIT;
+step s1upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s1c: COMMIT;
+step s1q: SELECT tableoid::regclass, * FROM rp ORDER BY id, valid_at;
+tableoid|id   |valid_at| n
+--------+-----+--------+--
+rp_lo   |[1,2)|[1,6)   |10
+rp_hi   |[1,2)|[6,10)  | 0
+(2 rows)
+
