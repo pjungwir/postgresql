@@ -708,7 +708,8 @@ gistplacetopage(Relation rel, Size freespace, GISTSTATE *giststate,
 	{
 		IndexTuple *writetup = itup;
 		int			nwritetup = ntup;
-		OffsetNumber *deloffs = NULL;
+		OffsetNumber local_deloffs[1];
+		OffsetNumber *deloffs = local_deloffs;
 		int			ndeloffs = 0;
 
 		/*
@@ -771,13 +772,10 @@ gistplacetopage(Relation rel, Size freespace, GISTSTATE *giststate,
 		{
 			if (RelationNeedsWAL(rel))
 			{
-				OffsetNumber local_deloffs[1];
-
 				if (!OffsetNumberIsValid(groupoff) &&
 					OffsetNumberIsValid(oldoffnum))
 				{
 					local_deloffs[0] = oldoffnum;
-					deloffs = local_deloffs;
 					ndeloffs = 1;
 				}
 
