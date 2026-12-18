@@ -44,10 +44,13 @@ $primary->append_conf('postgresql.conf', 'wal_consistency_checking = gist');
 $primary->start;
 $primary->safe_psql('postgres', 'CREATE EXTENSION pageinspect');
 
+$primary->safe_psql('postgres',
+	"SELECT pg_create_physical_replication_slot('standby', true)");
 my $backup_name = 'gist_intrapage_backup';
 $primary->backup($backup_name);
 my $standby = PostgreSQL::Test::Cluster->new('standby');
 $standby->init_from_backup($primary, $backup_name, has_streaming => 1);
+$standby->append_conf('postgresql.conf', "primary_slot_name = 'standby'");
 $standby->start;
 
 $primary->safe_psql(
