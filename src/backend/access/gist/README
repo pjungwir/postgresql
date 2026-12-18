@@ -130,11 +130,9 @@ normally.  Skip tuples are never followed as downlinks or returned as heap
 TIDs.  Ordered searches use the same rule: the group key only rejects a group
 and does not contribute a queue item or distance.
 
-Insertion uses the same page-local level while choosing a subtree.  Once a
-candidate downlink has established the best penalty for the first key column,
-a group whose union key has a worse penalty is skipped.  Otherwise Penalty is
-evaluated for each member as usual.  Later key columns continue to break ties
-between individual downlinks in the normal way.
+Insertion ignores skip tuples while choosing a subtree.  The skip tuple's
+Penalty is not necessarily a lower bound on its members' penalties, so using it
+could make us follow non-optimal downlinks.
 
 Skip tuples are derived metadata.  Removing them must leave an ordinary valid
 GiST page with exactly the same downlinks.  Page updates rebuild the affected
